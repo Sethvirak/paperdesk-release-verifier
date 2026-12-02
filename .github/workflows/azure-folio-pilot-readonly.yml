@@ -18,8 +18,6 @@ jobs:
     timeout-minutes: 5
     environment: paperdesk-folio-pilot-readonly
     env:
-      CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
-      CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
       EXPECTED_LIVE_RELEASE: ${{ inputs.expected_live_release }}
     steps:
       - name: Check out exact external verifier source
@@ -32,6 +30,8 @@ jobs:
 
       - name: Verify caller and immutable OIDC claims
         env:
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
           FOLIO_PILOT_READER_CLIENT_ID: ${{ vars.FOLIO_PILOT_READER_CLIENT_ID }}
           FOLIO_PILOT_AZURE_TENANT_ID: ${{ vars.FOLIO_PILOT_AZURE_TENANT_ID }}
           FOLIO_PILOT_AZURE_SUBSCRIPTION_ID: ${{ vars.FOLIO_PILOT_AZURE_SUBSCRIPTION_ID }}
@@ -47,6 +47,8 @@ jobs:
 
       - name: Verify the Azure site and live release
         env:
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
           FOLIO_PILOT_READER_CLIENT_ID: ${{ vars.FOLIO_PILOT_READER_CLIENT_ID }}
           FOLIO_PILOT_AZURE_TENANT_ID: ${{ vars.FOLIO_PILOT_AZURE_TENANT_ID }}
           FOLIO_PILOT_AZURE_SUBSCRIPTION_ID: ${{ vars.FOLIO_PILOT_AZURE_SUBSCRIPTION_ID }}
