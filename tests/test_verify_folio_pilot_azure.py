@@ -15,6 +15,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import verify_folio_pilot_azure as canary
 
 
+class PilotReadOnlyWorkflowContext(unittest.TestCase):
+    def test_verifier_job_identity_is_resolved_inside_steps(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / ".github/workflows/azure-folio-pilot-readonly.yml").read_text(encoding="utf-8")
+        job, steps = source.split("\n    steps:\n", 1)
+        self.assertNotIn("job.workflow_", job)
+        blocks = steps.split("\n      - name: ")
+        for command in ("preflight", "readback"):
+            matching = [block for block in blocks if f"scripts/verify_folio_pilot_azure.py {command}" in block]
+            self.assertEqual(len(matching), 1)
+            self.assertIn("\n          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}", matching[0])
+            self.assertIn("\n          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}", matching[0])
+
+
 class PilotReadOnlyVerification(unittest.TestCase):
     def setUp(self):
         self.verifier_sha = "b" * 40
