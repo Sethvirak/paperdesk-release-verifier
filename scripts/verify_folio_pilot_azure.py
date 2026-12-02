@@ -15,10 +15,14 @@ APP = "paperdesk-folio-pilot-sea-202611"
 GROUP = "rg-paperdesk-folio-pilot-sea-202611"
 DEFAULT_HOST = f"{APP}-d8d4g2bzf3deakef.southeastasia-01.azurewebsites.net"
 PUBLIC_HOST = "app.master-data-structure.com"
-REPOSITORY = "Sethvirak/MasterDataStructure"
-CALLER = f"{REPOSITORY}/.github/workflows/production-oidc-canary.yml@refs/heads/main"
-VERIFIER = "Sethvirak/paperdesk-release-verifier/.github/workflows/azure-folio-pilot-readonly.yml"
+REPOSITORY = "Sethvirak/paperdesk-release-verifier"
+REPOSITORY_ID = "1333353701"
+OWNER_ID = "202535166"
+CALLER = f"{REPOSITORY}/.github/workflows/folio-pilot-readonly-canary.yml@refs/heads/main"
+VERIFIER = f"{REPOSITORY}/.github/workflows/azure-folio-pilot-readonly.yml"
 ENVIRONMENT = "paperdesk-folio-pilot-readonly"
+OWNER, REPO_NAME = REPOSITORY.split("/")
+SUBJECT = f"repo:{OWNER}@{OWNER_ID}/{REPO_NAME}@{REPOSITORY_ID}:environment:{ENVIRONMENT}"
 ISSUER = "https://token.actions.githubusercontent.com"
 AUDIENCE = "api://AzureADTokenExchange"
 PILOT_SUBSCRIPTION_SHA256 = "8f18f05019fa860443fc3503d60acb69bad58f76148f581463a75901d6d00130"
@@ -46,8 +50,8 @@ def exact_context(env):
     verifier_ref = f"{VERIFIER}@{verifier_sha}"
     expected = {
         "GITHUB_REPOSITORY": REPOSITORY,
-        "GITHUB_REPOSITORY_ID": "1287744543",
-        "GITHUB_REPOSITORY_OWNER_ID": "202535166",
+        "GITHUB_REPOSITORY_ID": REPOSITORY_ID,
+        "GITHUB_REPOSITORY_OWNER_ID": OWNER_ID,
         "GITHUB_REF": "refs/heads/main",
         "GITHUB_WORKFLOW_REF": CALLER,
         "GITHUB_EVENT_NAME": "workflow_dispatch",
@@ -57,7 +61,7 @@ def exact_context(env):
     return {
         "iss": ISSUER,
         "aud": AUDIENCE,
-        "sub": f"repo:{REPOSITORY}:environment:{ENVIRONMENT}",
+        "sub": SUBJECT,
         "repository": REPOSITORY,
         "repository_id": expected["GITHUB_REPOSITORY_ID"],
         "repository_owner_id": expected["GITHUB_REPOSITORY_OWNER_ID"],

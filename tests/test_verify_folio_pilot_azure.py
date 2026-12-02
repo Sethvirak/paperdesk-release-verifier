@@ -21,8 +21,8 @@ class PilotReadOnlyVerification(unittest.TestCase):
         self.release = "c" * 40
         self.env = {
             "GITHUB_SHA": "a" * 40,
-            "GITHUB_REPOSITORY": "Sethvirak/MasterDataStructure",
-            "GITHUB_REPOSITORY_ID": "1287744543",
+            "GITHUB_REPOSITORY": "Sethvirak/paperdesk-release-verifier",
+            "GITHUB_REPOSITORY_ID": "1333353701",
             "GITHUB_REPOSITORY_OWNER_ID": "202535166",
             "GITHUB_REF": "refs/heads/main",
             "GITHUB_WORKFLOW_REF": canary.CALLER,
@@ -39,6 +39,7 @@ class PilotReadOnlyVerification(unittest.TestCase):
         subscription_digest = hashlib.sha256(self.env["FOLIO_PILOT_AZURE_SUBSCRIPTION_ID"].encode()).hexdigest()
         self.enterContext(patch.object(canary, "PILOT_SUBSCRIPTION_SHA256", subscription_digest))
         self.claims = canary.exact_context(self.env)
+        self.claims["sub"] = "repo:Sethvirak@202535166/paperdesk-release-verifier@1333353701:environment:paperdesk-folio-pilot-readonly"
         self.account = {
             "id": self.env["FOLIO_PILOT_AZURE_SUBSCRIPTION_ID"],
             "tenantId": self.env["FOLIO_PILOT_AZURE_TENANT_ID"],
@@ -61,7 +62,7 @@ class PilotReadOnlyVerification(unittest.TestCase):
 
     def test_refuses_wrong_context_before_oidc(self):
         for key, value in {
-            "GITHUB_REPOSITORY": "other/repo", "GITHUB_REPOSITORY_ID": "2",
+            "GITHUB_REPOSITORY": "Sethvirak/MasterDataStructure", "GITHUB_REPOSITORY_ID": "1287744543",
             "GITHUB_REPOSITORY_OWNER_ID": "3", "GITHUB_REF": "refs/heads/other",
             "GITHUB_WORKFLOW_REF": "other/workflow", "GITHUB_EVENT_NAME": "push",
             "GITHUB_RUN_ATTEMPT": "0", "CONTROL_WORKFLOW_REF": f"{canary.VERIFIER}@main",
@@ -71,7 +72,14 @@ class PilotReadOnlyVerification(unittest.TestCase):
                 canary.exact_context(dict(self.env, **{key: value}))
 
     def test_accepts_exact_claims_and_refuses_each_mutation(self):
-        canary.verify_claims(self.token(), self.claims, 1000)
+        expected = canary.exact_context(self.env)
+        canary.verify_claims(self.token(), expected, 1000)
+        for subject in (
+            "repo:Sethvirak/paperdesk-release-verifier:environment:paperdesk-folio-pilot-readonly",
+            "repo:Sethvirak@202535166/MasterDataStructure@1287744543:environment:paperdesk-folio-pilot-readonly",
+        ):
+            with self.subTest(subject=subject), self.assertRaises(canary.Refusal):
+                canary.verify_claims(self.token({"sub": subject}), expected, 1000)
         for key in self.claims:
             with self.subTest(key=key), self.assertRaises(canary.Refusal):
                 canary.verify_claims(self.token({key: "wrong"}), self.claims, 1000)
