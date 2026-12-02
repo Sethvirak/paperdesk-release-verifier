@@ -1,0 +1,21 @@
+name: Folio pilot read-only Azure canary
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_live_release:
+        description: Full Git SHA currently serving the Folio pilot
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  verify-folio-pilot:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    uses: Sethvirak/paperdesk-release-verifier/.github/workflows/azure-folio-pilot-readonly.yml@0d2ed52c21e0495e095f8199768beb435fa706d6
+    with:
+      expected_live_release: ${{ inputs.expected_live_release }}
