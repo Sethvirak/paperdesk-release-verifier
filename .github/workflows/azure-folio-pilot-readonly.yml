@@ -1,0 +1,67 @@
+name: Folio pilot Azure read-only verification
+
+on:
+  workflow_call:
+    inputs:
+      expected_live_release:
+        description: Exact live Git release SHA known to the operator
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: paperdesk-folio-pilot-readonly
+    env:
+      EXPECTED_LIVE_RELEASE: ${{ inputs.expected_live_release }}
+    steps:
+      - name: Check out exact external verifier source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          repository: Sethvirak/paperdesk-release-verifier
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify caller and immutable OIDC claims
+        env:
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          FOLIO_PILOT_READER_CLIENT_ID: ${{ vars.FOLIO_PILOT_READER_CLIENT_ID }}
+          FOLIO_PILOT_AZURE_TENANT_ID: ${{ vars.FOLIO_PILOT_AZURE_TENANT_ID }}
+          FOLIO_PILOT_AZURE_SUBSCRIPTION_ID: ${{ vars.FOLIO_PILOT_AZURE_SUBSCRIPTION_ID }}
+        run: python3 -I -B scripts/verify_folio_pilot_azure.py preflight
+
+      - name: Sign in with the dedicated site reader
+        uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43 # v3
+        with:
+          client-id: ${{ vars.FOLIO_PILOT_READER_CLIENT_ID }}
+          tenant-id: ${{ vars.FOLIO_PILOT_AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.FOLIO_PILOT_AZURE_SUBSCRIPTION_ID }}
+          allow-no-subscriptions: false
+
+      - name: Verify the Azure site and live release
+        env:
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          FOLIO_PILOT_READER_CLIENT_ID: ${{ vars.FOLIO_PILOT_READER_CLIENT_ID }}
+          FOLIO_PILOT_AZURE_TENANT_ID: ${{ vars.FOLIO_PILOT_AZURE_TENANT_ID }}
+          FOLIO_PILOT_AZURE_SUBSCRIPTION_ID: ${{ vars.FOLIO_PILOT_AZURE_SUBSCRIPTION_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          set -o noclobber
+          python3 -I -B scripts/verify_folio_pilot_azure.py readback > "$RUNNER_TEMP/folio-pilot-readonly.json"
+
+      - name: Retain the read-only receipt
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: folio-pilot-readonly-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/folio-pilot-readonly.json
+          if-no-files-found: error
+          retention-days: 30
