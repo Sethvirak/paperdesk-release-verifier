@@ -192,7 +192,19 @@ permissions:
   id-token: write
 
 jobs:
+  folio_bootstrap_authorization:
+    name: Require a reviewed Folio bootstrap authorization
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - name: Refuse review-only Folio production control
+        run: |
+          echo 'Folio production control is review-only pending a separately authorized Folio bootstrap.' >&2
+          exit 1
+
   azure_production_control:
+    needs: folio_bootstrap_authorization
     name: Authorize exact PaperDesk Azure production operation
     runs-on: ubuntu-24.04
     timeout-minutes: 90
