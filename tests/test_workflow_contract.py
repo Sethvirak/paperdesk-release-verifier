@@ -691,6 +691,75 @@ class WorkflowContractTests(unittest.TestCase):
         for field in (".workflow_id", ".name", ".path", ".head_sha", ".head_branch", ".event"):
             self.assertIn(field, revalidate)
 
+    def test_production_control_targets_current_paperdesk_folio_app(self):
+        source = self.workflow(CONTROL)
+        for marker in (
+            'production_workflow_name="Build and deploy Node.js app to Azure Web App: paperdesk-folio-pilot-sea-202611"',
+            'test "${EXPECTED_APP_NAME}" = "paperdesk-folio-pilot-sea-202611"',
+            'test "${EXPECTED_RESOURCE_GROUP}" = "rg-paperdesk-folio-pilot-sea-202611"',
+            'test "${EXPECTED_LIVE_URL}" = "https://app.master-data-structure.com"',
+        ):
+            self.assertIn(marker, source)
+        for retired in (
+            'test "${EXPECTED_APP_NAME}" = "master-data-structure-sea-9c4e0d0d"',
+            'test "${EXPECTED_RESOURCE_GROUP}" = "rg-master-data-structure-sea"',
+            'test "${EXPECTED_LIVE_URL}" = "https://master-data-structure-sea-9c4e0d0d.azurewebsites.net"',
+        ):
+            self.assertNotIn(retired, source)
+
+    def test_folio_review_plan_matches_pinned_target_and_has_no_activation_evidence(self):
+        review_plan = ROOT / "contracts" / "folio_pilot_bootstrap_review_plan.json"
+        plan = json.loads(review_plan.read_text(encoding="utf-8"))
+        self.assertEqual(plan["status"], "source-review-only")
+        self.assertEqual(plan["target"], {
+            "appName": "paperdesk-folio-pilot-sea-202611",
+            "resourceGroup": "rg-paperdesk-folio-pilot-sea-202611",
+            "liveUrl": "https://app.master-data-structure.com",
+            "appServiceSku": "B1",
+            "instanceCount": 1,
+        })
+        self.assertEqual(plan["productionControlWorkflow"], CONTROL.relative_to(ROOT).as_posix())
+        self.assertEqual(plan["registryRequirements"], {
+            "privateAccessOnly": True,
+            "sharedKeyAllowed": False,
+            "lockedRetentionDays": 91,
+        })
+        self.assertEqual(plan["pendingBindings"], dict.fromkeys((
+            "signedFolioBootstrapAuthorization",
+            "protectedVerifierCommit",
+            "federationReadback",
+            "privateBridgeAndRegistryReadback",
+            "acceptedFolioRollbackBaseline",
+            "independentRecoveryAndRollbackEvidence",
+            "operatorApproval",
+        )))
+        self.assertEqual(plan["githubSourceApprovalsRequired"], 2)
+
+    def test_folio_review_gate_blocks_production_job_before_azure_or_oidc(self):
+        source = self.workflow(CONTROL)
+        job_names = direct_mapping(source, ("jobs",))
+        self.assertEqual(set(job_names), {"folio_bootstrap_authorization", "azure_production_control"})
+        gate = direct_mapping(source, ("jobs", "folio_bootstrap_authorization"))
+        self.assertEqual(gate, {
+            "name": "Require a reviewed Folio bootstrap authorization",
+            "runs-on": "ubuntu-24.04",
+            "timeout-minutes": "1",
+            "permissions": "{}",
+            "steps": None,
+        })
+        production = direct_mapping(source, ("jobs", "azure_production_control"))
+        self.assertEqual(production["needs"], "folio_bootstrap_authorization")
+        self.assertNotIn("if", production)
+        self.assertNotIn("continue-on-error", production)
+        lines, start, end, _ = mapping_block(source, ("jobs", "folio_bootstrap_authorization"))
+        steps = lines.index("    steps:", start, end)
+        self.assertEqual("\n".join(lines[steps + 1:end]).rstrip(), (
+            "      - name: Refuse review-only Folio production control\n"
+            "        run: |\n"
+            "          echo 'Folio production control is review-only pending a separately authorized Folio bootstrap.' >&2\n"
+            "          exit 1"
+        ))
+
     def test_runner_has_no_direct_storage_onedeploy_or_production_setting_mutation(self):
         source = self.workflow(CONTROL)
         for forbidden in (
