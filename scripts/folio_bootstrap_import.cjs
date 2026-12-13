@@ -58,10 +58,12 @@ function validatePlan(plan, { pins, now = Date.now() }) {
   exactObject(plan.app, ["resourceId", "liveUrl"], "unexpected Folio app fields");
   invariant(plan.app.liveUrl === AZURE_HOME && plan.app.resourceId === pins.appResourceId,
     "live Folio app differs from the reviewed target");
-  exactObject(plan.registry, ["containerResourceId", "strictManifest", "bootstrapManifest",
+  exactObject(plan.registry, ["containerResourceId", "packageContainerResourceId", "strictManifest", "bootstrapManifest",
     "retentionDays"], "unexpected registry admission fields");
   const prefix = "v2/accepted/" + plan.sourceSha;
   invariant(plan.registry.containerResourceId === pins.containerResourceId &&
+    typeof pins.packageContainerResourceId === "string" &&
+    plan.registry.packageContainerResourceId === pins.packageContainerResourceId &&
     plan.registry.strictManifest === prefix + "/manifest.json" &&
     plan.registry.bootstrapManifest === prefix + "/bootstrap-consumed/manifest.json" &&
     Number.isSafeInteger(plan.registry.retentionDays) && plan.registry.retentionDays >= 91,

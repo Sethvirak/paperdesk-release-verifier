@@ -97,10 +97,11 @@ class BlobWorm:
         observed=_header(response,"x-ms-version-id")
         if observed!=version_id or _header(response,"x-ms-meta-sha256")!=core.digest(response.body): core.fail("blob-version-digest")
         return core.WormRecord(blob,response.body,_header(response,"ETag") or "",observed)
-    def read_current(self,blob):
+    def read_current(self,blob,*,exact_missing=False):
         headers={"Authorization":"Bearer "+self.reader_tokens.get(STORAGE),"x-ms-version":"2023-11-03","x-ms-date":dt.datetime.now(dt.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")}
         response=self.http("GET",self._url(blob),headers,None)
-        if response.status==404: core.fail("blob-not-found")
+        if response.status==404 and (not exact_missing or _header(response,"x-ms-error-code")=="BlobNotFound"):
+            core.fail("blob-not-found")
         if response.status!=200: core.fail("blob-read-current")
         version=_header(response,"x-ms-version-id")
         if not version or _header(response,"x-ms-meta-sha256")!=core.digest(response.body): core.fail("blob-current-digest")

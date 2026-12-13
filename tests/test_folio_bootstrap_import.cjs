@@ -24,6 +24,7 @@ function fixture({ sameKey = false } = {}) {
     app: { resourceId: "/test/site", liveUrl: "https://app.master-data-structure.com" },
     registry: {
       containerResourceId: "/test/registry",
+      packageContainerResourceId: "/test/packages",
       strictManifest: "v2/accepted/" + sourceSha + "/manifest.json",
       bootstrapManifest: "v2/accepted/" + sourceSha + "/bootstrap-consumed/manifest.json",
       retentionDays: 91,
@@ -56,7 +57,7 @@ function fixture({ sameKey = false } = {}) {
   });
   const pins = {
     sourceSha, appResourceId: plan.app.resourceId, source: structuredClone(plan.source),
-    containerResourceId: plan.registry.containerResourceId,
+    containerResourceId: plan.registry.containerResourceId, packageContainerResourceId: plan.registry.packageContainerResourceId,
     rollbackZipSha256: plan.evidence.rollbackZip, approverTrustSha256: sha(trustBytes),
   };
   return { plan, approvals, trustBytes, pins };
