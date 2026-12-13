@@ -34,10 +34,12 @@ private topology and receipts in the operator's protected evidence storage.
   broadening registry access.
 - Bind the publisher to the exact reviewed protected verifier commit, issuer,
   Azure audience, immutable repository and owner identity, protected
-  environment and full-SHA reusable workflow. Review the caller's immutable
-  subject and the workflow claim check together before binding Entra. The
-  existing name-based subject check alone is insufficient. Independently read back the
-  Entra binding. After operator approval, prove the exact caller is accepted
+  environment and full-SHA reusable workflow. The verifier requires the
+  immutable environment subject
+  `repo:Sethvirak@202535166/MasterDataStructure@1287744543:environment:paperdesk-production-control`.
+  Review the caller's claim format and migrate any affected existing OIDC
+  integrations before changing the repository's subject setting. Independently
+  read back the exact Entra claim match. After operator approval, prove the exact caller is accepted
   and direct, stale-SHA and wrong-environment callers are rejected. Use the
   dedicated publisher rather than Folio's existing read-only identity.
 - Independently verify the private route and scoped registry rights. Read

@@ -567,7 +567,7 @@ jobs:
           const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
           assert.equal(claims.aud, 'api://AzureADTokenExchange');
           assert.equal(claims.iss, 'https://token.actions.githubusercontent.com');
-          assert.equal(claims.sub, 'repo:Sethvirak/MasterDataStructure:environment:paperdesk-production-control');
+          assert.equal(claims.sub, 'repo:Sethvirak@202535166/MasterDataStructure@1287744543:environment:paperdesk-production-control');
           assert.equal(claims.repository, process.env.SOURCE_REPOSITORY);
           assert.equal(String(claims.repository_id), '1287744543');
           assert.equal(String(claims.repository_owner_id), '202535166');

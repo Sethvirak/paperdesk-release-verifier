@@ -707,6 +707,24 @@ class WorkflowContractTests(unittest.TestCase):
         ):
             self.assertNotIn(retired, source)
 
+    def test_production_oidc_requires_immutable_subject_and_exact_workflow(self):
+        source = self.workflow(CONTROL)
+        subject_checks = re.findall(
+            r"^\s*assert\.equal\(claims\.sub, '([^']+)'\);$", source, re.M,
+        )
+        self.assertEqual(subject_checks, [
+            "repo:Sethvirak@202535166/MasterDataStructure@1287744543:"
+            "environment:paperdesk-production-control",
+        ])
+        for check in (
+            "assert.equal(String(claims.repository_id), '1287744543');",
+            "assert.equal(String(claims.repository_owner_id), '202535166');",
+            "assert.equal(claims.job_workflow_ref, process.env.CONTROL_WORKFLOW_REF);",
+            "assert.equal(claims.job_workflow_sha, process.env.CONTROL_WORKFLOW_SHA);",
+            "assert.equal(claims.environment, process.env.EXPECTED_ENVIRONMENT);",
+        ):
+            self.assertIn(check, source)
+
     def test_folio_review_plan_matches_pinned_target_and_has_no_activation_evidence(self):
         review_plan = ROOT / "contracts" / "folio_pilot_bootstrap_review_plan.json"
         plan = json.loads(review_plan.read_text(encoding="utf-8"))
