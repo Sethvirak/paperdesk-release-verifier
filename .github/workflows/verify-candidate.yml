@@ -129,13 +129,13 @@ jobs:
       - name: Set up dependency-free verifier toolchain without a cache
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: '24.19.0'
+          node-version: '24.22.1'
 
       - name: Pin verifier npm without project lifecycle scripts
         run: |
           set -euo pipefail
           npm install --global npm@11.13.0 --ignore-scripts --registry=https://registry.npmjs.org
-          test "$(node --version)" = "v24.19.0"
+          test "$(node --version)" = "v24.22.1"
           test "$(npm --version)" = "11.13.0"
 
       - name: Reconstruct isolated expected runtime before hostile download
