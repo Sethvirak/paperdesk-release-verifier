@@ -1,0 +1,99 @@
+name: PaperDesk PR evidence comparison
+
+on:
+  workflow_call:
+    inputs:
+      kind:
+        description: catalog or asr-mime
+        required: true
+        type: string
+      baseline_commit:
+        description: Full commit SHA of the independently selected caller evidence baseline
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compare:
+    name: Compare exact-commit PR evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Validate the private caller
+        env:
+          CALLER_IS_PRIVATE: ${{ github.event.repository.private }}
+          CALLER_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          EVIDENCE_KIND: ${{ inputs.kind }}
+        run: |
+          test "$GITHUB_EVENT_NAME" = pull_request
+          test "$CALLER_IS_PRIVATE" = true
+          test "$CALLER_HEAD_REPOSITORY" = "$GITHUB_REPOSITORY"
+          case "$EVIDENCE_KIND" in
+            catalog|asr-mime) ;;
+            *) exit 1 ;;
+          esac
+
+      - name: Check out the exact verifier implementation
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: verifier
+          persist-credentials: false
+
+      - name: Check out the exact caller source for reading
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: caller
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Retrieve the exact caller artifact
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_KIND: ${{ inputs.kind }}
+        run: |
+          name="paperdesk-pr-${EVIDENCE_KIND}-${GITHUB_SHA}-${GITHUB_RUN_ATTEMPT}"
+          evidence=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
+            --jq '.artifacts[]' | jq -sce --arg name "$name" \
+              '[.[] | select(.name == $name and .expired == false)] | if length == 1 then .[0] else error("Expected one current evidence artifact") end')
+          id=$(jq -er '.id | tostring | select(test("^[0-9]+$"))' <<< "$evidence")
+          digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$")) | ltrimstr("sha256:")' <<< "$evidence")
+          size=$(jq -er '.size_in_bytes | select(. > 0 and . <= 16777216)' <<< "$evidence")
+          gh api "/repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "$RUNNER_TEMP/pr-evidence.zip"
+          test "$(wc -c < "$RUNNER_TEMP/pr-evidence.zip")" -eq "$size"
+          printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Run independent evidence comparisons
+        env:
+          EVIDENCE_KIND: ${{ inputs.kind }}
+          EVIDENCE_SHA256: ${{ steps.evidence.outputs.sha256 }}
+          BASELINE_COMMIT: ${{ inputs.baseline_commit }}
+          VERIFIER_COMMIT: ${{ job.workflow_sha }}
+        run: |
+          python3 -I verifier/scripts/verify_pr_evidence.py \
+            --kind "$EVIDENCE_KIND" --source caller --commit "$GITHUB_SHA" \
+            --baseline-commit "$BASELINE_COMMIT" --verifier-commit "$VERIFIER_COMMIT" --archive "$RUNNER_TEMP/pr-evidence.zip" \
+            --archive-sha256 "$EVIDENCE_SHA256" --output "$RUNNER_TEMP/pr-evidence-comparison.json"
+          {
+            echo '### PaperDesk PR evidence comparison'
+            printf 'The %s comparison passed for commit %s.\n' "$EVIDENCE_KIND" "$GITHUB_SHA"
+            echo 'Download the comparison receipt to inspect its scope and digests. This workflow grants no release authorization.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the comparison receipt in the private caller run
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: paperdesk-pr-${{ inputs.kind }}-comparison-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pr-evidence-comparison.json
+          if-no-files-found: error
+          retention-days: 14

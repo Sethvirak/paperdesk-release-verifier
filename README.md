@@ -46,6 +46,12 @@ The reusable verifier:
 Actions and reusable workflows must always use full immutable commit SHAs. Never
 call a production control from a branch or tag.
 
+## Pull request evidence comparison
+
+The proposed [PR evidence comparison](docs/pr-evidence-comparison.md) checks
+PostgreSQL catalog and ASR/MIME evidence in the private caller workflow. The
+comparison receipt is for review and grants no release authorization.
+
 ## Private release mailbox V2
 
 The authoritative operator and security contract is
