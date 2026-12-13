@@ -1,0 +1,195 @@
+name: Folio single OneDeploy control
+
+on:
+  workflow_call:
+    inputs:
+      operation:
+        type: string
+        required: true
+      candidate_sha:
+        type: string
+        required: true
+      candidate_source_run_id:
+        type: string
+        required: true
+      expected_live_sha:
+        type: string
+        required: true
+      expected_deployment_id:
+        type: string
+        required: true
+      schema_compatible:
+        type: boolean
+        required: true
+
+permissions: {}
+
+env:
+  OPERATION: ${{ inputs.operation }}
+  CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+  SOURCE_RUN: ${{ inputs.candidate_source_run_id }}
+  EXPECTED_LIVE_SHA: ${{ inputs.expected_live_sha }}
+  EXPECTED_DEPLOYMENT_ID: ${{ inputs.expected_deployment_id }}
+  SCHEMA_COMPATIBLE: ${{ inputs.schema_compatible }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      zip_sha256: ${{ steps.package.outputs.zip_sha256 }}
+    steps:
+      - name: Require the protected caller and successful independent verification
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_VERIFIER: Sethvirak/paperdesk-release-verifier/.github/workflows/verify-candidate.yml@a92b0f46346a84b7c530e6fc740d7bbdaf94765b
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "Sethvirak/MasterDataStructure"
+          test "$GITHUB_REPOSITORY_ID" = "1287744543"
+          test "$GITHUB_REPOSITORY_OWNER_ID" = "202535166"
+          test "$GITHUB_REF" = "refs/heads/main"
+          test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/folio-single-onedeploy-review.yml@refs/heads/main"
+          [[ "$OPERATION" =~ ^(review|deploy|rollback)$ ]]
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$EXPECTED_LIVE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SOURCE_RUN" =~ ^[1-9][0-9]*$ ]]
+          if [[ "$OPERATION" == "deploy" ]]; then
+            test "$CANDIDATE_SHA" != "$EXPECTED_LIVE_SHA"
+          fi
+          if [[ "$OPERATION" != "review" ]]; then
+            [[ "$EXPECTED_DEPLOYMENT_ID" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+            test "$SCHEMA_COMPATIBLE" = "true"
+            echo "::error::Azure deployment is on hold. Select review to verify the package."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/compare/$CANDIDATE_SHA...$GITHUB_SHA" |
+            jq -e '.status == "ahead" or .status == "identical"' >/dev/null
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")"
+          jq -e --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" --arg pin "$CANDIDATE_VERIFIER" '
+            .status == "completed" and .conclusion == "success" and .event == "push" and
+            .head_sha == $sha and .head_branch == "main" and .head_repository.full_name == $repo and
+            .path == ".github/workflows/main_master-data-structure-sea-9c4e0d0d.yml" and
+            any(.referenced_workflows[]; .path == $pin and .sha == ($pin | split("@") | last))
+          ' <<< "$run" >/dev/null
+          attempt="$(jq -er '.run_attempt' <<< "$run")"
+          [[ "$attempt" =~ ^[1-9][0-9]*$ ]]
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/attempts/$attempt/jobs?per_page=100" |
+            jq -e 'any(.[].jobs[]; .conclusion == "success" and
+              .name == "Verify candidate through immutable external trust root / Verify hostile candidate from an exact caller commit")' >/dev/null
+          artifacts="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/artifacts?per_page=100")"
+          runtime_id="$(jq -er --arg name "paperdesk-azure-runtime-verified-$CANDIDATE_SHA" '
+            [.[].artifacts[] | select(.name == $name and .expired == false)] | select(length == 1) | .[0].id
+          ' <<< "$artifacts")"
+          receipt_id="$(jq -er --arg name "paperdesk-candidate-verification-receipt-$CANDIDATE_SHA" '
+            [.[].artifacts[] | select(.name == $name and .expired == false)] | select(length == 1) | .[0].id
+          ' <<< "$artifacts")"
+          printf 'attempt=%s\nruntime_id=%s\nreceipt_id=%s\n' "$attempt" "$runtime_id" "$receipt_id" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the immutable external workflow source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          repository: Sethvirak/paperdesk-release-verifier
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+
+      - name: Confirm the expected live release and readiness
+        if: inputs.operation != 'rollback'
+        run: python3 -B scripts/folio_single_onedeploy.py review
+
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ steps.source.outputs.runtime_id }}
+          path: ${{ runner.temp }}/folio-runtime
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_source_run_id }}
+
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ steps.source.outputs.receipt_id }}
+          path: ${{ runner.temp }}/folio-receipt
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_source_run_id }}
+
+      - name: Bind the ZIP to the independently verified runtime
+        id: package
+        env:
+          SOURCE_ATTEMPT: ${{ steps.source.outputs.attempt }}
+          CANDIDATE_VERIFIER: Sethvirak/paperdesk-release-verifier/.github/workflows/verify-candidate.yml@a92b0f46346a84b7c530e6fc740d7bbdaf94765b
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/folio-receipt/paperdesk-candidate-verification-receipt-$CANDIDATE_SHA.json"
+          test -f "$receipt" && test ! -L "$receipt"
+          test "$(wc -c < "$receipt")" -le 8192
+          ARCHIVE_SHA256="$(jq -er --arg sha "$CANDIDATE_SHA" --arg run "$SOURCE_RUN" --arg attempt "$SOURCE_ATTEMPT" --arg pin "$CANDIDATE_VERIFIER" '
+            select(.schemaVersion == 1 and .status == "candidate-verified" and .candidateSha == $sha and
+              .sourceRunId == $run and .sourceRunAttempt == $attempt and
+              .verifierRunId == $run and .verifierRunAttempt == $attempt and
+              .verifiedArtifactName == ("paperdesk-azure-runtime-verified-" + $sha) and
+              .verifierWorkflow == $pin and .verifierJob == "verify_candidate") | .archiveSha256
+          ' "$receipt")"
+          export ARCHIVE_SHA256
+          zip_sha="$(python3 -B scripts/folio_single_onedeploy.py prepare \
+            "$RUNNER_TEMP/folio-runtime/paperdesk-azure-runtime-$CANDIDATE_SHA.tar.gz" "$RUNNER_TEMP/folio-onedeploy.zip")"
+          echo "zip_sha256=$zip_sha" >> "$GITHUB_OUTPUT"
+          printf '### Folio OneDeploy %s\n\nTarget SHA: `%s`\n\nVerified source run: `%s`\n\nZIP digest: `%s`\n' \
+            "$OPERATION" "$CANDIDATE_SHA" "$SOURCE_RUN" "$zip_sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        id: upload
+        with:
+          name: folio-onedeploy-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/folio-onedeploy.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    # Release hold. A separately reviewed activation must configure the site-scoped
+    # federated writer and protected environment before enabling this job.
+    if: ${{ false }}
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment: paperdesk-folio-single-onedeploy
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      FOLIO_ONEDEPLOY_CLIENT_ID: ${{ vars.FOLIO_ONEDEPLOY_CLIENT_ID }}
+      FOLIO_PILOT_AZURE_TENANT_ID: ${{ vars.FOLIO_PILOT_AZURE_TENANT_ID }}
+      FOLIO_PILOT_AZURE_SUBSCRIPTION_ID: ${{ vars.FOLIO_PILOT_AZURE_SUBSCRIPTION_ID }}
+      PREPARED_ZIP_SHA256: ${{ needs.prepare.outputs.zip_sha256 }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          repository: Sethvirak/paperdesk-release-verifier
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
+          path: ${{ runner.temp }}/folio-package
+
+      - name: Verify immutable OIDC claims
+        env:
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: python3 -B scripts/folio_single_onedeploy.py preflight
+
+      - uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43 # v3
+        with:
+          client-id: ${{ vars.FOLIO_ONEDEPLOY_CLIENT_ID }}
+          tenant-id: ${{ vars.FOLIO_PILOT_AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.FOLIO_PILOT_AZURE_SUBSCRIPTION_ID }}
+
+      - name: Publish once and verify the live target release
+        run: python3 -B scripts/folio_single_onedeploy.py publish "$RUNNER_TEMP/folio-package/folio-onedeploy.zip"
