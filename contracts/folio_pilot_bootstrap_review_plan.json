@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "planId": "paperdesk-folio-pilot-bootstrap-review-v1",
+  "status": "source-review-only",
+  "target": {
+    "appName": "paperdesk-folio-pilot-sea-202611",
+    "resourceGroup": "rg-paperdesk-folio-pilot-sea-202611",
+    "liveUrl": "https://app.master-data-structure.com",
+    "appServiceSku": "B1",
+    "instanceCount": 1
+  },
+  "productionControlWorkflow": ".github/workflows/azure-production-control.yml",
+  "githubSourceApprovalsRequired": 2,
+  "registryRequirements": {
+    "privateAccessOnly": true,
+    "sharedKeyAllowed": false,
+    "lockedRetentionDays": 91
+  },
+  "pendingBindings": {
+    "signedFolioBootstrapAuthorization": null,
+    "protectedVerifierCommit": null,
+    "federationReadback": null,
+    "privateBridgeAndRegistryReadback": null,
+    "acceptedFolioRollbackBaseline": null,
+    "independentRecoveryAndRollbackEvidence": null,
+    "operatorApproval": null
+  }
+}
