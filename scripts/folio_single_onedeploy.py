@@ -1,6 +1,7 @@
 """Prepare and publish an independently verified Folio runtime."""
 
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -11,11 +12,12 @@ import sys
 import tarfile
 import time
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from urllib.error import URLError
 
 from verify_folio_pilot_azure import (
-    APP, AUDIENCE, DEFAULT_HOST, GROUP, GUID, ISSUER, OWNER_ID, PUBLIC_HOST,
+    APP, AUDIENCE, DEFAULT_HOST, GROUP, GUID, ISSUER, OWNER_ID, PUBLIC_HOST, PILOT_SUBSCRIPTION_SHA256,
     SHA, Refusal, az_json, azure_coordinates, get, preflight, require,
 )
 
@@ -26,6 +28,83 @@ VERIFIER = "Sethvirak/paperdesk-release-verifier/.github/workflows/folio-single-
 ENVIRONMENT = "paperdesk-folio-single-onedeploy"
 MARKER = "server/paperdesk-release-sha.txt"
 MAX_PACKAGE = 2_000_000_000
+RELEASE_APPROVAL = Path(__file__).resolve().parents[1] / ".github" / "folio-one-deploy-approval.json"
+PLAN_SCOPE = {
+    "schemaVersion": 1,
+    "repositoryId": CALLER_ID,
+    "repositoryOwnerId": OWNER_ID,
+    "resourceGroup": GROUP,
+    "appService": APP,
+    "subscriptionSha256": PILOT_SUBSCRIPTION_SHA256,
+}
+PLAN_ENV = {
+    "operation": "OPERATION",
+    "candidateSha": "CANDIDATE_SHA",
+    "sourceRunId": "SOURCE_RUN",
+    "sourceRunAttempt": "SOURCE_ATTEMPT",
+    "archiveSha256": "ARCHIVE_SHA256",
+    "expectedLiveSha": "EXPECTED_LIVE_SHA",
+    "expectedDeploymentId": "EXPECTED_DEPLOYMENT_ID",
+}
+DIGEST = re.compile(r"[0-9a-f]{64}")
+POSITIVE_INTEGER = re.compile(r"[1-9][0-9]*")
+UTC_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+
+
+def read_approval_json(path):
+    def distinct_keys(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs), "DUPLICATE_APPROVAL_FIELD")
+        return result
+
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 8192, "INVALID_APPROVAL_FILE")
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=distinct_keys)
+
+
+def approval_time(value):
+    require(isinstance(value, str) and UTC_DATE.fullmatch(value) is not None, "INVALID_APPROVAL_TIME")
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def approval_digest(plan):
+    require(isinstance(plan, dict) and set(plan) == set(PLAN_SCOPE) | set(PLAN_ENV) |
+            {"notBefore", "expiresAt", "schemaCompatible"}, "INVALID_RELEASE_PLAN_FIELDS")
+    require(type(plan["schemaVersion"]) is int and all(plan[key] == value for key, value in PLAN_SCOPE.items()),
+            "INVALID_RELEASE_PLAN_SCOPE")
+    require(plan["schemaCompatible"] is True and plan["operation"] in ("deploy", "rollback"), "OPERATION_NOT_CONFIRMED")
+    require(all(isinstance(plan[key], str) for key in PLAN_ENV), "INVALID_RELEASE_PLAN_INPUTS")
+    require(SHA.fullmatch(plan["candidateSha"]) and SHA.fullmatch(plan["expectedLiveSha"])
+            and (plan["operation"] == "rollback" or plan["candidateSha"] != plan["expectedLiveSha"])
+            and POSITIVE_INTEGER.fullmatch(plan["sourceRunId"]) and POSITIVE_INTEGER.fullmatch(plan["sourceRunAttempt"])
+            and DIGEST.fullmatch(plan["archiveSha256"]) and GUID.fullmatch(plan["expectedDeploymentId"]),
+            "INVALID_RELEASE_PLAN_INPUTS")
+    require(approval_time(plan["notBefore"]) < approval_time(plan["expiresAt"]), "INVALID_APPROVAL_WINDOW")
+    encoded = json.dumps(plan, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def require_release_approval(env, record, now):
+    require(isinstance(record, dict) and set(record) == {"schemaVersion", "approval"}
+            and type(record["schemaVersion"]) is int and record["schemaVersion"] == 1, "INVALID_APPROVAL_RECORD")
+    entry = record["approval"]
+    require(entry is not None, "RELEASE_APPROVAL_MISSING")
+    require(isinstance(entry, dict) and set(entry) == {"planSha256", "notBefore", "expiresAt"}
+            and isinstance(entry["planSha256"], str) and DIGEST.fullmatch(entry["planSha256"]) is not None,
+            "INVALID_APPROVAL_ENTRY")
+    require(env.get("GITHUB_RUN_ATTEMPT") == "1", "RELEASE_RERUN_REFUSED")
+    plan = {
+        **PLAN_SCOPE,
+        **{key: env.get(variable, "") for key, variable in PLAN_ENV.items()},
+        "schemaCompatible": env.get("SCHEMA_COMPATIBLE") == "true",
+        "notBefore": entry["notBefore"],
+        "expiresAt": entry["expiresAt"],
+    }
+    require(hmac.compare_digest(approval_digest(plan), entry["planSha256"]), "RELEASE_APPROVAL_DIGEST_MISMATCH")
+    require(approval_time(entry["notBefore"]) <= now < approval_time(entry["expiresAt"]), "RELEASE_APPROVAL_OUTSIDE_WINDOW")
+
+
+def verify_release_approval(env):
+    require_release_approval(env, read_approval_json(RELEASE_APPROVAL), datetime.now(timezone.utc))
 
 
 def sha256(path):
@@ -151,6 +230,7 @@ def assert_ready(expected_sha):
 
 
 def publish(env, package):
+    verify_release_approval(env)
     operation = env["OPERATION"]
     baseline = env["EXPECTED_LIVE_SHA"]
     target = env["CANDIDATE_SHA"]
@@ -164,10 +244,12 @@ def publish(env, package):
     site_id = verify_site(env)
     require(active_deployment(site_id) == expected_deployment, "ACTIVE_DEPLOYMENT_CHANGED")
     assert_baseline(operation, baseline)
+    verify_release_approval(env)
     subprocess.run(
         ["az", "webapp", "deploy", "--resource-group", GROUP, "--name", APP,
          "--src-path", str(package), "--type", "zip", "--clean", "true", "--restart", "true",
-         "--track-status", "true", "--timeout", "1200000", "--only-show-errors", "--output", "none"],
+         "--track-status", "true", "--enable-kudu-warmup", "false",
+         "--timeout", "1200000", "--only-show-errors", "--output", "none"],
         check=True, timeout=1260,
     )
     for attempt in range(12):
@@ -191,7 +273,11 @@ def main():
         print(convert_runtime(archive, package, env["CANDIDATE_SHA"], env["ARCHIVE_SHA256"]))
     elif command == "review":
         assert_ready(env["EXPECTED_LIVE_SHA"])
+    elif command == "approval-digest":
+        plan_file, = map(Path, arguments)
+        print(approval_digest(read_approval_json(plan_file)))
     elif command == "preflight":
+        verify_release_approval(env)
         preflight(env, expected_claims(env))
     elif command == "publish":
         package, = map(Path, arguments)
