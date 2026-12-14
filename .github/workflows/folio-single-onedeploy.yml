@@ -44,6 +44,7 @@ jobs:
       zip_sha256: ${{ steps.package.outputs.zip_sha256 }}
       archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
       source_attempt: ${{ steps.source.outputs.attempt }}
+      publish_authorized: ${{ steps.approval.outputs.publish_authorized }}
     steps:
       - name: Require the protected caller and successful independent verification
         id: source
@@ -68,8 +69,7 @@ jobs:
           if [[ "$OPERATION" != "review" ]]; then
             [[ "$EXPECTED_DEPLOYMENT_ID" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
             test "$SCHEMA_COMPATIBLE" = "true"
-            echo "::error::Azure deployment is on hold. Select review to verify the package."
-            exit 1
+            test "$GITHUB_RUN_ATTEMPT" = "1"
           fi
           gh api "repos/$GITHUB_REPOSITORY/compare/$CANDIDATE_SHA...$GITHUB_SHA" |
             jq -e '.status == "ahead" or .status == "identical"' >/dev/null
@@ -147,6 +147,17 @@ jobs:
             printf 'Verified archive digest: `%s`\n\nPrepared ZIP digest: `%s`\n' "$ARCHIVE_SHA256" "$zip_sha"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Require exact approval before scheduling the publishing job
+        id: approval
+        if: inputs.operation == 'deploy' || inputs.operation == 'rollback'
+        env:
+          ARCHIVE_SHA256: ${{ steps.package.outputs.archive_sha256 }}
+          SOURCE_ATTEMPT: ${{ steps.source.outputs.attempt }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/folio_single_onedeploy.py check-release-approval
+          printf '%s\n' 'publish_authorized=true' >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         id: upload
         with:
@@ -157,9 +168,10 @@ jobs:
           retention-days: 3
 
   publish:
-    # Release hold. A separately reviewed activation must configure the site-scoped
-    # federated writer and protected environment before enabling this job.
-    if: ${{ false }}
+    if: >-
+      ${{ needs.prepare.result == 'success' &&
+          needs.prepare.outputs.publish_authorized == 'true' &&
+          (inputs.operation == 'deploy' || inputs.operation == 'rollback') }}
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 35
