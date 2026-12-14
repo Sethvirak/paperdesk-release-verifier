@@ -84,7 +84,9 @@ def expected_claims(env):
     return {
         "iss": ISSUER,
         "aud": AUDIENCE,
-        "sub": f"repo:Sethvirak@{OWNER_ID}/MasterDataStructure@{CALLER_ID}:environment:{ENVIRONMENT}",
+        # The caller uses the legacy subject format. GitHub's immutable
+        # owner and repository IDs are checked in their separate claims.
+        "sub": f"repo:{CALLER_REPO}:environment:{ENVIRONMENT}",
         "repository": CALLER_REPO,
         "repository_id": CALLER_ID,
         "repository_owner_id": OWNER_ID,

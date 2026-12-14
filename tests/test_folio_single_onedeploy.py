@@ -1,4 +1,6 @@
+import base64
 import io
+import json
 import sys
 import tarfile
 import tempfile
@@ -10,6 +12,7 @@ from urllib.error import URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import folio_single_onedeploy as control
+from verify_folio_pilot_azure import verify_claims
 
 
 CANDIDATE = "1" * 40
@@ -18,6 +21,39 @@ DEPLOYMENT = "11111111-1111-1111-1111-111111111111"
 
 
 class OneDeployTests(unittest.TestCase):
+    def test_legacy_subject_keeps_exact_owner_repo_environment_and_workflow_claims(self):
+        sha = "3" * 40
+        verifier_ref = f"{control.VERIFIER}@{sha}"
+        expected = control.expected_claims({
+            "CONTROL_WORKFLOW_SHA": sha,
+            "CONTROL_WORKFLOW_REF": verifier_ref,
+            "GITHUB_SHA": CANDIDATE,
+            "GITHUB_RUN_ID": "123",
+            "GITHUB_RUN_ATTEMPT": "1",
+        })
+        self.assertEqual(expected["sub"], "repo:Sethvirak/MasterDataStructure:environment:paperdesk-folio-single-onedeploy")
+        self.assertEqual(expected["job_workflow_ref"], verifier_ref)
+        self.assertEqual(expected["repository_id"], "1287744543")
+        self.assertEqual(expected["repository_owner_id"], "202535166")
+        claims = dict(expected, iat=990, nbf=990, exp=1100)
+
+        def token(overrides):
+            body = base64.urlsafe_b64encode(json.dumps(claims | overrides).encode()).decode().rstrip("=")
+            return {"value": f"header.{body}.signature"}
+
+        verify_claims(token({}), expected, 1000)
+        for field, wrong in (
+            ("sub", "repo:Sethvirak/MasterDataStructure:environment:production"),
+            ("repository_id", "1"),
+            ("repository_owner_id", "2"),
+            ("environment", "production"),
+            ("ref", "refs/heads/release"),
+            ("workflow_ref", "Sethvirak/MasterDataStructure/.github/workflows/other.yml@refs/heads/main"),
+            ("job_workflow_ref", f"{control.VERIFIER}@refs/heads/main"),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(control.Refusal, "UNEXPECTED_OIDC_CLAIMS"):
+                verify_claims(token({field: wrong}), expected, 1000)
+
     def test_convert_preserves_runtime_and_rejects_unsafe_entries(self):
         for unsafe in (None, "../escape", "link"):
             with self.subTest(unsafe=unsafe), tempfile.TemporaryDirectory() as folder:
