@@ -247,7 +247,7 @@ def publish(env, package):
     verify_release_approval(env)
     subprocess.run(
         ["az", "webapp", "deploy", "--resource-group", GROUP, "--name", APP,
-         "--src-path", str(package), "--type", "zip", "--clean", "true", "--restart", "true",
+         "--src-path", str(package), "--type", "zip", "--clean", "false", "--restart", "true",
          "--track-status", "true", "--enable-kudu-warmup", "false",
          "--timeout", "1200000", "--only-show-errors", "--output", "none"],
         check=True, timeout=1260,
@@ -276,6 +276,9 @@ def main():
     elif command == "approval-digest":
         plan_file, = map(Path, arguments)
         print(approval_digest(read_approval_json(plan_file)))
+    elif command == "check-release-approval":
+        require(not arguments, "UNEXPECTED_APPROVAL_ARGUMENTS")
+        verify_release_approval(env)
     elif command == "preflight":
         verify_release_approval(env)
         preflight(env, expected_claims(env))

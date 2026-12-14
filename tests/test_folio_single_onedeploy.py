@@ -22,6 +22,36 @@ DEPLOYMENT = "11111111-1111-1111-1111-111111111111"
 
 
 class OneDeployTests(unittest.TestCase):
+    def test_publish_job_waits_for_authentication_free_approval(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/folio-single-onedeploy.yml").read_text(encoding="utf-8")
+        preparation, publish_job = workflow.split("\n  publish:\n", 1)
+        self.assertNotIn("id-token: write", preparation)
+        self.assertIn("publish_authorized: ${{ steps.approval.outputs.publish_authorized }}", preparation)
+        self.assertIn("python3 -B scripts/folio_single_onedeploy.py check-release-approval", preparation)
+        self.assertIn("needs.prepare.result == 'success'", publish_job)
+        self.assertIn("needs.prepare.outputs.publish_authorized == 'true'", publish_job)
+        self.assertLess(publish_job.index("folio_single_onedeploy.py preflight"), publish_job.index("azure/login@"))
+
+    def test_prepare_checks_approval_without_an_oidc_request(self):
+        with (
+            patch.object(sys, "argv", ["folio_single_onedeploy.py", "check-release-approval"]),
+            patch.object(control, "read_approval_json", return_value={"schemaVersion": 1, "approval": None}),
+            patch.object(control, "preflight") as oidc,
+        ):
+            with self.assertRaisesRegex(control.Refusal, "RELEASE_APPROVAL_MISSING"):
+                control.main()
+            oidc.assert_not_called()
+
+        with (
+            patch.object(sys, "argv", ["folio_single_onedeploy.py", "check-release-approval"]),
+            patch.object(control, "verify_release_approval") as approval,
+            patch.object(control, "preflight") as oidc,
+        ):
+            control.main()
+            approval.assert_called_once()
+            oidc.assert_not_called()
+
     def test_missing_release_approval_stops_before_oidc(self):
         with (
             patch.object(sys, "argv", ["folio_single_onedeploy.py", "preflight"]),
@@ -187,6 +217,7 @@ class OneDeployTests(unittest.TestCase):
             self.assertEqual(deploy.call_args.args[0][:3], ["az", "webapp", "deploy"])
             self.assertEqual(approval.call_count, 3)
             arguments = deploy.call_args.args[0]
+            self.assertEqual(arguments[arguments.index("--clean") + 1], "false")
             self.assertEqual(arguments[arguments.index("--enable-kudu-warmup") + 1], "false")
 
     def test_expired_release_approval_blocks_publish_after_site_readback(self):
