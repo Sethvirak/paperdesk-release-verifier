@@ -4,9 +4,13 @@ on:
   workflow_call:
     inputs:
       mode:
-        description: Review the held maintenance publisher source
+        description: Review publisher source or a signed Folio owner phase
         type: string
         default: review
+      phase:
+        description: Folio owner phase to review
+        type: string
+        default: upload
 
 permissions: {}
 
@@ -16,6 +20,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
     steps:
       - name: Check out the exact external workflow source
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
@@ -32,6 +37,22 @@ jobs:
           CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
           CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: python3 -B scripts/folio_maintenance_publisher.py
+
+      - name: Read owner phase evidence from this run
+        if: inputs.mode == 'review-owner-phase'
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: folio-maintenance-owner-approval
+          path: ${{ runner.temp }}/folio-maintenance-owner-approval
+
+      - name: Verify the Folio owner signature and phase bindings
+        if: inputs.mode == 'review-owner-phase'
+        env:
+          FOLIO_MAINTENANCE_MODE: ${{ inputs.mode }}
+          FOLIO_OWNER_PHASE: ${{ inputs.phase }}
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: python3 -B scripts/folio_maintenance_owner_approval.py "$RUNNER_TEMP/folio-maintenance-owner-approval"
 
   publish:
     if: ${{ false }}

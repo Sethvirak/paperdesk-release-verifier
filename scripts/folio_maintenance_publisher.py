@@ -20,7 +20,7 @@ CLOSED_RECORDS = {
     RELEASE_APPROVAL: {"schemaVersion": 1, "approval": None},
 }
 
-def review_source(env):
+def review_source(env, mode="review"):
     expected_context = {
         "GITHUB_REPOSITORY": CALLER_REPO,
         "GITHUB_REPOSITORY_ID": CALLER_ID,
@@ -29,7 +29,7 @@ def review_source(env):
         "GITHUB_WORKFLOW_REF": CALLER_WORKFLOW,
         "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_RUN_ATTEMPT": "1",
-        "FOLIO_MAINTENANCE_MODE": "review",
+        "FOLIO_MAINTENANCE_MODE": mode,
     }
     require(all(env.get(key) == value for key, value in expected_context.items()),
             "MAINTENANCE_PUBLISHER_INVALID_REVIEW_CONTEXT")
@@ -67,7 +67,7 @@ if __name__ == "__main__":
     try:
         if len(sys.argv) != 1:
             raise Refusal("MAINTENANCE_PUBLISHER_REVIEW_EXPECTS_NO_ARGUMENTS")
-        print(json.dumps(review_source(os.environ), sort_keys=True))
+        print(json.dumps(review_source(os.environ, os.environ.get("FOLIO_MAINTENANCE_MODE")), sort_keys=True))
     except (OSError, ValueError, Refusal) as error:
         print(f"Maintenance publisher review refused: {error}", file=sys.stderr)
         sys.exit(1)
