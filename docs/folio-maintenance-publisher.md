@@ -13,3 +13,23 @@ The review job accepts only the dedicated application caller on `main`, a manual
 ## Offline verification
 
 Run `python3 -B -m unittest discover -s tests -p 'test_folio_maintenance_publisher.py' -v` from the verifier source. The tests use fictional caller context and verify transfer argument construction without executing an Azure command. The normal approval files remain closed.
+
+## Folio-only owner signature review
+
+The Folio owner adopted signed owner approvals for this release path. The read-only workflow mode review-owner-phase checks the upload or activation approval for the first attempt of its exact main-branch caller run. It keeps the original source review and the closed legacy approval records. The publisher job stays disabled during review.
+
+The same-run artifact folio-maintenance-owner-approval holds handoff.json, phase.json, owner-approval.json, and owner-approval.json.sig. Keep the artifact private and short-lived. Use the existing [handoff](folio-maintenance-handoff.md) and [phase plan](folio-maintenance-publish.md) formats. The signature record has these exact fields.
+
+| Fields | Values |
+| --- | --- |
+| schemaVersion, mode, phase | Integer 1, solo-owner, and either upload or activation |
+| repositoryId, repositoryOwnerId | The immutable Folio caller and owner IDs |
+| runId, workflowSha | The first maintenance run ID and pinned external workflow commit |
+| handoffPlanSha256, phasePlanSha256 | The verifier's canonical plan digests, binding the target, deployment, candidate, rollback, and phase evidence |
+| notBefore, expiresAt | The exact phase limits in whole UTC seconds within the approved handoff window |
+
+The enrolled owner signs the exact JSON bytes with SSH Ed25519 and the namespace folio-maintenance-owner-v1-upload or folio-maintenance-owner-v1-activation. The verifier checks an enrolled public key from the pinned verifier source. The trust file currently has a null key. Enroll the owner's public key through reviewed repository changes. Keep the private key with the owner.
+
+An approval review yields a signature receipt with publishAuthorized set to false. A future production executor must still verify independent package and deployment evidence, an ongoing writer hold, and a fresh rollback path. It must require the exact phase signature before requesting any writer token, then reserve the single upload through the approved immutable controller. The protected caller, enrollment of the owner signing key, other maintenance phase controls, and Azure writer activation have separate review and verification.
+
+Run python -B -m unittest discover -s tests -p "test_folio_maintenance*.py" for the handoff, phase and publisher checks. The owner tests generate disposable keys and exercise real OpenSSH signatures, authorization scopes, replay refusal, and expiry without provider access.
