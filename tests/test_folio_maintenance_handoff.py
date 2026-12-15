@@ -93,9 +93,12 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(result["scope"], "read-only; transfer and activation require separate authorization")
         self.assertNotIn("publish_authorized", result)
 
-    def test_checked_in_null_approval_cannot_trigger_readback(self):
-        with patch.object(gate, "require_readback") as readback, self.assertRaisesRegex(
-            gate.Refusal, "MAINTENANCE_APPROVAL_MISSING"
+    def test_null_approval_cannot_trigger_readback(self):
+        empty = self.write("empty-approval.json", serialized({"schemaVersion": 1, "approval": None}))
+        with (
+            patch.object(gate, "APPROVAL", empty),
+            patch.object(gate, "require_readback") as readback,
+            self.assertRaisesRegex(gate.Refusal, "MAINTENANCE_APPROVAL_MISSING"),
         ):
             gate.check_handoff(*self.files, {})
         readback.assert_not_called()

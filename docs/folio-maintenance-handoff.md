@@ -42,3 +42,5 @@ The check command uses an already authenticated, site-scoped read-only Azure pri
 The verifier checks the approval, evidence and ZIP hashes before Azure readback. It checks the active deployment and exact App Service startup command on both sides of the HTTP probes. Both known origins must return a no-store 200 maintenance liveness response and a matching, no-store 503 maintenance response for readiness and the release marker. Redirects, generic failures, stale evidence, an approval change or a deployment change stop the handoff.
 
 Use MAINTENANCE_READBACK_VERIFIED as an observation receipt for an independently reviewed production control. Transfer, configuration changes, activation and the recovery execution each require their existing protected authorization. Azure exposes the startup command in the web configuration read. [Azure App Service Get Configuration](https://learn.microsoft.com/en-us/rest/api/appservice/web-apps/get-configuration?view=rest-appservice-2024-11-01)
+
+The [upload and activation checks](folio-maintenance-publish.md) define the separate phase approvals and the evidence required to observe the new deployment.
