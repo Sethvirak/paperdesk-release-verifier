@@ -170,28 +170,29 @@ def maintenance_probe(host, path, status, expected):
         ), "INVALID_MAINTENANCE_HTTP_BODY")
 
 
+def read_startup(site):
+    result = az_json(
+        "rest", "--method", "get", "--url",
+        f"https://management.azure.com{site}/config/web?api-version=2024-11-01",
+    )
+    require(isinstance(result.get("id"), str) and result["id"].lower() == (site + "/config/web").lower(),
+            "MAINTENANCE_CONFIG_SITE_MISMATCH")
+    properties = result.get("properties")
+    require(isinstance(properties, dict) and isinstance(properties.get("appCommandLine"), str),
+            "MAINTENANCE_STARTUP_COMMAND_MISMATCH")
+    return properties["appCommandLine"]
+
+
 def require_readback(env, deployment):
     site = verify_site(env)
     require(active_deployment(site) == deployment, "MAINTENANCE_DEPLOYMENT_CHANGED")
-
-    def require_startup():
-        result = az_json(
-            "rest", "--method", "get", "--url",
-            f"https://management.azure.com{site}/config/web?api-version=2024-11-01",
-        )
-        require(isinstance(result.get("id"), str) and result["id"].lower() == (site + "/config/web").lower(),
-                "MAINTENANCE_CONFIG_SITE_MISMATCH")
-        properties = result.get("properties")
-        require(isinstance(properties, dict) and properties.get("appCommandLine") == STARTUP,
-                "MAINTENANCE_STARTUP_COMMAND_MISMATCH")
-
-    require_startup()
+    require(read_startup(site) == STARTUP, "MAINTENANCE_STARTUP_COMMAND_MISMATCH")
     held = {"ok": False, "code": "SCHEMA_CUTOVER_MAINTENANCE"}
     for host in HOSTS:
         maintenance_probe(host, "/api/health/live", 200, {"ok": True, "mode": "schema-cutover-maintenance"})
         maintenance_probe(host, "/api/health/ready", 503, held)
         maintenance_probe(host, "/api/runtime-release-sha", 503, held)
-    require_startup()
+    require(read_startup(site) == STARTUP, "MAINTENANCE_STARTUP_COMMAND_MISMATCH")
     require(active_deployment(site) == deployment, "MAINTENANCE_DEPLOYMENT_CHANGED")
 
 

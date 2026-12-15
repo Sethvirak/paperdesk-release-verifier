@@ -1,0 +1,47 @@
+# Folio upload and activation checks
+
+Run these checks from the immutable, reviewed verifier revision and a site-scoped Azure reader session. They complement the [maintenance handoff preflight](folio-maintenance-handoff.md). All commands are read-only. The protected production publisher and live workflow caller stay separate.
+
+## Prepare the two approvals
+
+Keep plans and evidence in the private release handoff. Independently review how each receipt was produced. A digest binds the approved bytes, while the issuer and observations must be verified before approval. Each document has integer `schemaVersion` 1. Each phase plan also has `handoffPlanSha256`, `writerReceiptSha256`, `notBefore` and `expiresAt`. Its validity window must fit inside the maintenance handoff window.
+
+| Plan | Additional fields |
+| --- | --- |
+| Upload | `writerHoldId` is the UUID of the independently observed writer hold. `installedManifestSha256` is the expected expanded payload inventory digest established from the approved candidate ZIP before upload. |
+| Activation | `uploadPlanSha256` identifies the approved upload plan. `installedReceiptSha256` binds the independent installed payload receipt. `runtimeStartupSha256` is the SHA-256 of the approved normal App Service startup command in UTF-8, with no added newline. Capture the exact intended command from the previously reviewed runtime configuration. |
+
+Generate phase digests with `python -B scripts/folio_maintenance_publish.py plan-digest upload UPLOAD.json` and `python -B scripts/folio_maintenance_publish.py plan-digest activation ACTIVATION.json`. A protected, separately reviewed signed revision can bind the respective digest in `.github/folio-maintenance-publish-approval.json`. Both entries start at null. Keep the existing handoff approval valid for both phases. Retain the reviewed upload digest when approving activation. Choose the windows and review procedure in advance so the team can refresh observations during the cutover.
+
+## Check upload while the old deployment serves maintenance
+
+```sh
+python -B scripts/folio_maintenance_publish.py check-upload UPLOAD.json HANDOFF.json MIGRATION.json UPLOAD-WRITERS.json BASELINE.json ROLLBACK.json CANDIDATE.zip ROLLBACK.zip
+```
+
+The command checks both ZIPs, the committed migration, accepted rollback, old deployment ID and the maintenance responses from both origins. The writer receipt must show the expected schema, active writer hold and zero runtime sessions within the previous three minutes. Obtain evidence of a continuing writer hold that covers all application paths, workers and WebJobs. A momentary zero-session count alone is insufficient.
+
+The returned transfer settings specify ZIP upload with clean and restart both disabled. Azure documents these as distinct controls. The separate publisher needs production authorization and must record the provider response and resulting deployment ID. After an ambiguous transfer, reconcile the provider deployment and the installed contents before considering any retry. [Azure App Service ZIP deployment options](https://learn.microsoft.com/en-us/azure/app-service/deploy-zip)
+
+## Check activation while the candidate is installed under maintenance
+
+```sh
+python -B scripts/folio_maintenance_publish.py check-activation ACTIVATION.json HANDOFF.json MIGRATION.json ACTIVATION-WRITERS.json UPLOAD.json INSTALLED.json
+```
+
+The installed receipt must come from a separate verification of the deployed payload. Use the same reviewed inventory rules on the verified ZIP and the actual deployment root, including path, file type, and content digest. Review unexpected files and any mode metadata the runtime needs. The upload response, a ZIP checksum on the runner, and the release marker alone cannot establish the installed inventory. Bind the receipt to the provider's completed upload and new deployment ID while Folio remains in maintenance.
+
+| Receipt | Additional fields |
+| --- | --- |
+| Writer hold | `writerHoldId`, `handoffPlanSha256`, `deploymentId`, `schemaContractSha256`, `observedAt`, `pausedSince`, `runtimeSessions`, `state`. Use UTC timestamps with whole seconds, integer zero sessions, and state `writers-fenced`. Capture fresh evidence for each phase using the same hold. The activation observation must follow the installed observation and the start of the activation window. |
+| Installed payload | `uploadPlanSha256`, `previousDeploymentId`, `deploymentId`, `candidateSha`, `candidateZipSha256`, `installedManifestSha256`, `observedAt`, `state`. Use state `installed-under-maintenance` and an observation within the upload window. |
+
+The check observes maintenance and the new active Azure deployment on both sides of the public probes. An absent deployment ID, incomplete inventory, stale writer evidence, or a change to the loaded approval record stops the handoff. Before each production action, the authorized operator must also confirm that the protected approval is still current, recheck the deployment and writer hold, and execute the approved action once. Keep the backup feature disabled during activation and control admission of production traffic outside the app so candidate health can be checked first. Account for background writers when authorizing startup.
+
+## Verify startup before reopening traffic
+
+```sh
+python -B scripts/folio_maintenance_publish.py verify-start ACTIVATION.json HANDOFF.json MIGRATION.json ACTIVATION-WRITERS.json UPLOAD.json INSTALLED.json
+```
+
+This command verifies the approved startup command, the same deployment ID and the candidate release marker and readiness on both known origins. It reports those observations. The production operator must still verify the traffic and writer controls and the backup setting before reopening access. On failure, retain maintenance protection and follow the independently accepted database and application rollback procedure.
