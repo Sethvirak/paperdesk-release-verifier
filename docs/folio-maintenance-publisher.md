@@ -28,7 +28,7 @@ The same-run artifact folio-maintenance-owner-approval holds handoff.json, phase
 | handoffPlanSha256, phasePlanSha256 | The verifier's canonical plan digests, binding the target, deployment, candidate, rollback, and phase evidence |
 | notBefore, expiresAt | The exact phase limits in whole UTC seconds within the approved handoff window |
 
-The enrolled owner signs the exact JSON bytes with SSH Ed25519 and the namespace folio-maintenance-owner-v1-upload or folio-maintenance-owner-v1-activation. The verifier checks an enrolled public key from the pinned verifier source. The trust file currently has a null key. Enroll the owner's public key through reviewed repository changes. Keep the private key with the owner.
+The enrolled owner signs the exact JSON bytes with SSH Ed25519 and the namespace folio-maintenance-owner-v1-upload or folio-maintenance-owner-v1-activation. The verifier checks an enrolled public key from the pinned verifier source. Enroll or rotate only the owner's public key through reviewed repository changes. Keep the private key with the owner.
 
 An approval review yields a signature receipt with publishAuthorized set to false. A future production executor must still verify independent package and deployment evidence, an ongoing writer hold, and a fresh rollback path. It must require the exact phase signature before requesting any writer token, then reserve the single upload through the approved immutable controller. The protected caller, enrollment of the owner signing key, other maintenance phase controls, and Azure writer activation have separate review and verification.
 
