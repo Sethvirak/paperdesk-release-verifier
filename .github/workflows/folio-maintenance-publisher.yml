@@ -1,0 +1,44 @@
+name: Folio maintenance publisher review
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: Review the held maintenance publisher source
+        type: string
+        default: review
+
+permissions: {}
+
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the exact external workflow source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          repository: Sethvirak/paperdesk-release-verifier
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          clean: false
+          persist-credentials: false
+
+      - name: Verify the pinned caller and closed production approval records
+        env:
+          FOLIO_MAINTENANCE_MODE: ${{ inputs.mode }}
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: python3 -B scripts/folio_maintenance_publisher.py
+
+  publish:
+    if: ${{ false }}
+    needs: review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Stop until the maintenance publisher is separately activated
+        run: exit 1
