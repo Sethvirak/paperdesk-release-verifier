@@ -14,7 +14,7 @@ from urllib.error import URLError
 
 import folio_maintenance_handoff as handoff
 from folio_single_onedeploy import DIGEST, GUID, POSITIVE_INTEGER, active_deployment, approval_time, assert_ready, verify_site
-from verify_folio_pilot_azure import Refusal, require
+from verify_folio_pilot_azure import SHA, Refusal, require
 
 APPROVAL = Path(__file__).resolve().parents[1] / ".github" / "folio-maintenance-publish-approval.json"
 WRITER_MAX_AGE = timedelta(minutes=3)
@@ -81,11 +81,11 @@ def reservation_record(upload, handoff_plan, env):
     run = env.get("GITHUB_RUN_ID", "")
     workflow = env.get("CONTROL_WORKFLOW_SHA", "")
     require(env.get("GITHUB_RUN_ATTEMPT") == "1" and POSITIVE_INTEGER.fullmatch(run)
-            and re.fullmatch(r"[0-9a-f]{40}", workflow), "INVALID_RESERVATION_RUN")
+            and SHA.fullmatch(workflow), "INVALID_RESERVATION_RUN")
     return {
         "schemaVersion": 1,
         "path": upload["reservationPath"],
-        "operation": "maintenance-forward-upload",
+        "operation": "maintenance-upload",
         "deploymentId": upload["activeDeploymentId"],
         "handoffPlanSha256": upload["handoffPlanSha256"],
         "phasePlanSha256": upload["phasePlanSha256"],

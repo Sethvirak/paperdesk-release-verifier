@@ -110,6 +110,7 @@ class PublishPhaseTests(unittest.TestCase):
         env = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "CONTROL_WORKFLOW_SHA": "f" * 40}
         record, _ = gate.checked_reservation(self.upload_paths, env)
         self.assertEqual(record["deploymentId"], DEPLOYMENT)
+        self.assertEqual(record["operation"], "maintenance-upload")
         self.assertEqual(record["rollbackZipSha256"], self.handoff["rollbackZipSha256"])
         created = {
             "schemaVersion": 1, "path": record["path"], "principalId": DEPLOYMENT, "requestId": HOLD_ID,
