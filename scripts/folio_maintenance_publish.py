@@ -193,8 +193,60 @@ def require_runtime_readback(env, deployment, candidate, startup_digest):
     require_identity()
 
 
+def verify_signed_upload(paths, env):
+    # Imported here because owner verification reuses the phase helpers in this module.
+    from folio_maintenance_owner_approval import verify_owner_phase
+    from folio_maintenance_publisher import ARCHIVED_OWNER_MODE
+
+    require(env.get("FOLIO_MAINTENANCE_MODE") == ARCHIVED_OWNER_MODE,
+            "EXPECTED_ARCHIVED_FOLIO_OWNER_PHASE")
+    require(paths.verified_candidate is not None, "MISSING_INDEPENDENTLY_VERIFIED_CANDIDATE")
+    signed = verify_owner_phase("upload", paths.owner_evidence, env, paths.verified_candidate)
+    plan, _ = handoff.read_document(paths.plan)
+    handoff_plan, _ = handoff.read_document(paths.handoff)
+    digest = phase_digest("upload", plan)
+    require(digest == signed["phasePlanSha256"], "SIGNED_FOLIO_UPLOAD_PHASE_MISMATCH")
+    require(handoff.handoff_digest(handoff_plan) == plan["handoffPlanSha256"], "PHASE_HANDOFF_MISMATCH")
+    release = handoff_plan["releasePlan"]
+    baseline = handoff.read_bound_receipt(paths.baseline, handoff_plan["baselineReceiptSha256"])
+    migration = handoff.read_bound_receipt(paths.migration, handoff_plan["migrationReceiptSha256"])
+    rollback = handoff.read_bound_receipt(paths.rollback, handoff_plan["rollbackReceiptSha256"])
+    writer = handoff.read_bound_receipt(paths.writer, plan["writerReceiptSha256"])
+    earliest = approval_time(plan["notBefore"])
+    deployment = release["expectedDeploymentId"]
+
+    def require_live_evidence(now):
+        require_window(plan, now)
+        handoff.require_receipts(handoff_plan, baseline, migration, rollback, now)
+        require_writer_hold(plan, plan, handoff_plan, migration, writer, deployment, earliest, now, fresh=True)
+
+    require_live_evidence(handoff.utc_now())
+    handoff.require_bound_package(paths.candidate_zip, handoff_plan["preparedZipSha256"])
+    handoff.require_bound_package(paths.rollback_zip, handoff_plan["rollbackZipSha256"])
+    handoff.require_readback(env, deployment)
+    observed_at = handoff.utc_now()
+    require_live_evidence(observed_at)
+    return {
+        "operation": "check-upload",
+        "phasePlanSha256": digest,
+        "handoffPlanSha256": plan["handoffPlanSha256"],
+        "ownerApprovalSha256": signed["ownerApprovalSha256"],
+        "activeDeploymentId": deployment,
+        "candidateSha": release["candidateSha"],
+        "preparedZipSha256": handoff_plan["preparedZipSha256"],
+        "checkedAt": observed_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "expectedTransfer": {"type": "zip", "clean": False, "restart": False},
+        "reservationPath": reservation_path(release),
+        "reservationHeaders": RESERVATION_HEADERS.copy(),
+        "publishAuthorized": False,
+    }
+
+
 def verify_phase(operation, paths, env):
     require(operation in {"check-upload", "check-activation", "verify-start"}, "INVALID_PHASE_OPERATION")
+    if getattr(paths, "owner_evidence", None) is not None:
+        require(operation == "check-upload", "FOLIO_SIGNED_PATH_SUPPORTS_UPLOAD_ONLY")
+        return verify_signed_upload(paths, env)
     phase = "upload" if operation == "check-upload" else "activation"
     approval, _ = handoff.read_document(APPROVAL)
     handoff_approval, _ = handoff.read_document(handoff.APPROVAL)
@@ -268,7 +320,12 @@ def main():
         command = commands.add_parser(operation)
         for field in ("plan", "handoff", "migration", "writer", *extra):
             command.add_argument(field, type=Path)
+        if operation in {"check-upload", "reservation-intent", "check-reservation"}:
+            command.add_argument("--owner-evidence", type=Path)
+            command.add_argument("--verified-candidate", type=Path)
     args = parser.parse_args()
+    require(bool(getattr(args, "owner_evidence", None)) == bool(getattr(args, "verified_candidate", None)),
+            "EXPECTED_OWNER_AND_CANDIDATE_EVIDENCE")
     if args.operation == "plan-digest":
         print(phase_digest(args.phase, handoff.read_document(args.plan)[0]))
     elif args.operation == "reservation-intent":
