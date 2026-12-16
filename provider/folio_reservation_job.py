@@ -30,7 +30,8 @@ def run_job(mode, env):
     receipt = None
     if mode == "readback":
         receipt = proof.handoff.strict_json(read_input(env, "FOLIO_PROOF_WRITER_RECEIPT_B64", limit))
-    return proof.run(mode, approval, signature, receipt, env=env)
+    return proof.run(mode, approval, signature, receipt, env=env,
+                     report_write_attempts=proof.write_attempts_to_stderr)
 
 
 def main():

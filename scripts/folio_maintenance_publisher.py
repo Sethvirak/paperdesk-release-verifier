@@ -21,6 +21,7 @@ CLOSED_RECORDS = {
 }
 
 def review_source(env, mode="review"):
+    require(mode in {"review", "review-owner-phase", "review-candidate"}, "INVALID_MAINTENANCE_REVIEW_MODE")
     expected_context = {
         "GITHUB_REPOSITORY": CALLER_REPO,
         "GITHUB_REPOSITORY_ID": CALLER_ID,
