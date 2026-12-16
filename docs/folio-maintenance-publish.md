@@ -35,6 +35,8 @@ The protected workflow must authenticate the observation sources and confirm bot
 
 The private reservation reader job has a `production-readback` command for an approved production record. Supply the exact canonical record, creation observation, and a time-limited owner signature in the `folio-maintenance-owner-v1-production-reservation-readback` namespace. The signed document includes `schemaVersion`, `phase`, `account`, `tenantId`, `writerPrincipalId`, `readerPrincipalId`, `recordSha256`, `notBefore`, and `expiresAt`. The command checks the private job identity and makes one conditional GET for the exact production path. It returns the read observation and exact byte digest. Its output grants no publication authority.
 
+The separate create-only job uses `production-reserve`. Its owner scope uses the `folio-maintenance-owner-v1-production-reservation-write` namespace and also binds `preflightSha256` to the independently captured `check-upload` result. It checks the deployment, package and phase bindings, the three-minute freshness of that result, the current maintenance markers at both Folio origins, and the managed writer identity. It attempts one conditional PUT for the exact record. A conflict, timeout, incomplete response or expired window requires reconciliation. Only a confirmed HTTP 201 with an ETag and Azure request ID produces a create observation for the separate reader. Do not start this command as a canary against the real deployment slot.
+
 ## Check activation while the candidate is installed under maintenance
 
 ```sh

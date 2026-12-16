@@ -1,5 +1,6 @@
-"""Read the exact signed Folio production reservation from the private reader job."""
+"""Use separate managed identities to create and read a signed production reservation."""
 
+from datetime import timedelta
 from email.utils import format_datetime
 import hashlib
 import re
@@ -7,12 +8,16 @@ import re
 from provider import folio_reservation_proof as proof
 from provider import private_release_bridge_azure as azure
 import folio_maintenance_handoff as handoff
-from folio_maintenance_publish import OBSERVATION_KEYS, reservation_bytes, reservation_path, require_window
+from folio_maintenance_publish import (
+    OBSERVATION_KEYS, RESERVATION_HEADERS, reservation_bytes, reservation_path, require_window,
+)
 from folio_single_onedeploy import DIGEST, PLAN_SCOPE, POSITIVE_INTEGER, approval_time
 from verify_folio_pilot_azure import SHA, require
 
 
 PHASE = "production-reservation-readback"
+WRITE_PHASE = "production-reservation-write"
+PREFLIGHT_MAX_AGE = timedelta(minutes=3)
 APPROVAL_KEYS = {
     "schemaVersion", "phase", "account", "tenantId", "writerPrincipalId", "readerPrincipalId",
     "recordSha256", "notBefore", "expiresAt",
@@ -23,17 +28,17 @@ RECORD_KEYS = {
 }
 
 
-def readback(approval, signature, record_bytes, created, env, *, now=handoff.utc_now, http=None):
+def approve_record(phase, approval, signature, record_bytes, now, extra_keys=frozenset()):
     plan = handoff.strict_json(approval)
-    handoff.exact_document(plan, APPROVAL_KEYS, "INVALID_PRODUCTION_READER_APPROVAL")
-    require(plan["phase"] == PHASE and re.fullmatch(r"[a-z0-9]{3,24}", plan["account"]),
+    handoff.exact_document(plan, APPROVAL_KEYS | extra_keys, "INVALID_PRODUCTION_RESERVATION_APPROVAL")
+    require(plan["phase"] == phase and re.fullmatch(r"[a-z0-9]{3,24}", plan["account"]),
             "INVALID_PRODUCTION_READER_TARGET")
     require(all(proof.GUID.fullmatch(plan[key]) for key in ("tenantId", "writerPrincipalId", "readerPrincipalId"))
             and plan["writerPrincipalId"] != plan["readerPrincipalId"], "INVALID_PRODUCTION_READER_IDENTITIES")
     duration = approval_time(plan["expiresAt"]) - approval_time(plan["notBefore"])
     require(0 < duration.total_seconds() <= 3600, "INVALID_PRODUCTION_READER_WINDOW")
     require_window(plan, now())
-    proof.verify_signature(approval, signature, PHASE)
+    proof.verify_signature(approval, signature, phase)
     require_window(plan, now())
 
     record = handoff.strict_json(record_bytes)
@@ -47,6 +52,64 @@ def readback(approval, signature, record_bytes, created, env, *, now=handoff.utc
     digest = hashlib.sha256(record_bytes).hexdigest()
     require(record_bytes == reservation_bytes(record) and digest == plan["recordSha256"],
             "PRODUCTION_RESERVATION_BYTES_NOT_APPROVED")
+    return plan, record, digest
+
+
+def reserve(approval, signature, record_bytes, preflight_bytes, env, *, now=handoff.utc_now, http=None):
+    plan, record, digest = approve_record(WRITE_PHASE, approval, signature, record_bytes, now, {"preflightSha256"})
+    require(hashlib.sha256(preflight_bytes).hexdigest() == plan["preflightSha256"],
+            "PRODUCTION_RESERVATION_PREFLIGHT_NOT_APPROVED")
+    evidence = handoff.strict_json(preflight_bytes)
+    expected = {
+        "operation": "check-upload",
+        "phasePlanSha256": record["phasePlanSha256"],
+        "handoffPlanSha256": record["handoffPlanSha256"],
+        "activeDeploymentId": record["deploymentId"],
+        "reservationPath": record["path"],
+        "candidateSha": record["candidateSha"],
+        "preparedZipSha256": record["candidateZipSha256"],
+        "expectedTransfer": {"type": "zip", "clean": False, "restart": False},
+    }
+    require(isinstance(evidence, dict) and all(evidence.get(key) == value for key, value in expected.items()),
+            "PRODUCTION_RESERVATION_PREFLIGHT_MISMATCH")
+    checked_at = approval_time(evidence["checkedAt"])
+
+    def require_fresh():
+        observed_at = now()
+        require_window(plan, observed_at)
+        require(timedelta(0) <= observed_at - checked_at <= PREFLIGHT_MAX_AGE,
+                "PRODUCTION_RESERVATION_PREFLIGHT_EXPIRED")
+        return observed_at
+
+    require_fresh()
+    handoff.require_maintenance_origins()
+    require_fresh()
+    transport = http or azure.Http()
+    token = proof.storage_token(plan, plan["writerPrincipalId"], env, transport, now)
+    url = f"https://{plan['account']}.blob.core.windows.net/{proof.CONTAINER}/{record['path']}"
+    response = transport("PUT", url, {
+        **RESERVATION_HEADERS,
+        "Authorization": f"Bearer {token}",
+        "x-ms-version": "2023-11-03",
+        "x-ms-date": format_datetime(require_fresh(), usegmt=True),
+    }, record_bytes)
+    observed_at = require_fresh()
+    etag = azure._header(response, "ETag")
+    require(response.status == 201 and isinstance(etag, str) and proof.ETAG.fullmatch(etag),
+            "PRODUCTION_RESERVATION_CREATE_UNCONFIRMED")
+    return {
+        "observation": {
+            "schemaVersion": 1, "path": record["path"], "principalId": plan["writerPrincipalId"],
+            "requestId": proof.provider_request_id(response), "etag": etag, "status": response.status,
+            "observedAt": observed_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        },
+        "recordSha256": digest,
+        "publishAuthorized": False,
+    }
+
+
+def readback(approval, signature, record_bytes, created, env, *, now=handoff.utc_now, http=None):
+    plan, record, digest = approve_record(PHASE, approval, signature, record_bytes, now)
     handoff.exact_document(created, OBSERVATION_KEYS, "INVALID_PRODUCTION_CREATE_OBSERVATION")
     require(created["status"] == 201 and created["path"] == record["path"]
             and created["principalId"] == plan["writerPrincipalId"]
