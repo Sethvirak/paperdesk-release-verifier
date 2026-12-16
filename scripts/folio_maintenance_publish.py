@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import timedelta
@@ -12,8 +13,8 @@ from pathlib import Path
 from urllib.error import URLError
 
 import folio_maintenance_handoff as handoff
-from folio_single_onedeploy import DIGEST, GUID, active_deployment, approval_time, assert_ready, verify_site
-from verify_folio_pilot_azure import Refusal, require
+from folio_single_onedeploy import DIGEST, GUID, POSITIVE_INTEGER, active_deployment, approval_time, assert_ready, verify_site
+from verify_folio_pilot_azure import SHA, Refusal, require
 
 APPROVAL = Path(__file__).resolve().parents[1] / ".github" / "folio-maintenance-publish-approval.json"
 WRITER_MAX_AGE = timedelta(minutes=3)
@@ -30,6 +31,11 @@ INSTALLED_KEYS = {
     "schemaVersion", "uploadPlanSha256", "previousDeploymentId", "deploymentId",
     "candidateSha", "candidateZipSha256", "installedManifestSha256", "observedAt", "state",
 }
+RESERVATION_PREFIX = "folio-maintenance/used-slots/v1/"
+RESERVATION_DOMAIN = "folio-app-service-active-deployment-v1"
+RESERVATION_HEADERS = {"If-None-Match": "*", "x-ms-blob-type": "BlockBlob", "Content-Type": "application/json"}
+RESERVATION_ETAG = re.compile(r'"[A-Za-z0-9]{1,64}"')
+OBSERVATION_KEYS = {"schemaVersion", "path", "principalId", "requestId", "etag", "status", "observedAt"}
 
 
 def phase_digest(phase, plan):
@@ -62,6 +68,74 @@ def phase_approval(phase, plan, handoff_plan, approval):
 
 def require_window(plan, now):
     require(approval_time(plan["notBefore"]) <= now < approval_time(plan["expiresAt"]), "PHASE_OUTSIDE_WINDOW")
+
+
+def reservation_path(release):
+    scope = [RESERVATION_DOMAIN, release["subscriptionSha256"], release["resourceGroup"], release["appService"],
+             release["expectedDeploymentId"]]
+    key = hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode("ascii")).hexdigest()
+    return f"{RESERVATION_PREFIX}{key}.json"
+
+
+def reservation_record(upload, handoff_plan, env):
+    run = env.get("GITHUB_RUN_ID", "")
+    workflow = env.get("CONTROL_WORKFLOW_SHA", "")
+    require(env.get("GITHUB_RUN_ATTEMPT") == "1" and POSITIVE_INTEGER.fullmatch(run)
+            and SHA.fullmatch(workflow), "INVALID_RESERVATION_RUN")
+    return {
+        "schemaVersion": 1,
+        "path": upload["reservationPath"],
+        "operation": "maintenance-upload",
+        "deploymentId": upload["activeDeploymentId"],
+        "handoffPlanSha256": upload["handoffPlanSha256"],
+        "phasePlanSha256": upload["phasePlanSha256"],
+        "candidateSha": upload["candidateSha"],
+        "candidateZipSha256": upload["preparedZipSha256"],
+        "rollbackZipSha256": handoff_plan["rollbackZipSha256"],
+        "runId": run,
+        "workflowSha": workflow,
+    }
+
+
+def checked_reservation(paths, env):
+    upload = verify_phase("check-upload", paths, env)
+    handoff_plan, _ = handoff.read_document(paths.handoff)
+    require(handoff.handoff_digest(handoff_plan) == upload["handoffPlanSha256"], "PHASE_HANDOFF_MISMATCH")
+    plan, _ = handoff.read_document(paths.plan)
+    require(phase_digest("upload", plan) == upload["phasePlanSha256"], "RESERVATION_PHASE_CHANGED")
+    record = reservation_record(upload, handoff_plan, env)
+    require_window(plan, handoff.utc_now())
+    return record, plan
+
+
+def reservation_bytes(record):
+    return json.dumps(record, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
+def verify_reservation(paths, env):
+    record, plan = checked_reservation(paths, env)
+    created, _ = handoff.read_document(paths.created)
+    observed, _ = handoff.read_document(paths.observed)
+    for observation, status in ((created, 201), (observed, 200)):
+        handoff.exact_document(observation, OBSERVATION_KEYS, "INVALID_RESERVATION_OBSERVATION")
+        require(observation["status"] == status and observation["path"] == record["path"]
+                and GUID.fullmatch(observation["principalId"]) and GUID.fullmatch(observation["requestId"])
+                and RESERVATION_ETAG.fullmatch(observation["etag"]), "RESERVATION_OBSERVATION_MISMATCH")
+    require(created["etag"] == observed["etag"] and created["principalId"] != observed["principalId"]
+            and created["requestId"] != observed["requestId"], "RESERVATION_READBACK_NOT_INDEPENDENT")
+    now = handoff.utc_now()
+    require_window(plan, now)
+    require(approval_time(plan["notBefore"]) <= approval_time(created["observedAt"])
+            <= approval_time(observed["observedAt"]) <= now, "RESERVATION_OBSERVATION_OUTSIDE_WINDOW")
+    expected = reservation_bytes(record)
+    _, read_digest = handoff.read_document(paths.record)
+    require(hmac.compare_digest(hashlib.sha256(expected).hexdigest(), read_digest), "RESERVATION_READBACK_MISMATCH")
+    return {
+        "status": "FOLIO_RESERVATION_EVIDENCE_MATCHED",
+        "path": record["path"],
+        "recordSha256": read_digest,
+        "publishAuthorized": False,
+    }
 
 
 def installed_deployment(plan, upload_plan, handoff_plan, installed, not_after):
@@ -173,6 +247,8 @@ def verify_phase(operation, paths, env):
     }
     if phase == "upload":
         receipt["expectedTransfer"] = {"type": "zip", "clean": False, "restart": False}
+        receipt["reservationPath"] = reservation_path(release)
+        receipt["reservationHeaders"] = RESERVATION_HEADERS.copy()
     return receipt
 
 
@@ -184,6 +260,8 @@ def main():
     digest.add_argument("plan", type=Path)
     for operation, extra in {
         "check-upload": ("baseline", "rollback", "candidate_zip", "rollback_zip"),
+        "reservation-intent": ("baseline", "rollback", "candidate_zip", "rollback_zip"),
+        "check-reservation": ("baseline", "rollback", "candidate_zip", "rollback_zip", "created", "observed", "record"),
         "check-activation": ("upload_plan", "installed"),
         "verify-start": ("upload_plan", "installed"),
     }.items():
@@ -193,6 +271,11 @@ def main():
     args = parser.parse_args()
     if args.operation == "plan-digest":
         print(phase_digest(args.phase, handoff.read_document(args.plan)[0]))
+    elif args.operation == "reservation-intent":
+        record, _ = checked_reservation(args, dict(os.environ))
+        sys.stdout.buffer.write(reservation_bytes(record))
+    elif args.operation == "check-reservation":
+        print(json.dumps(verify_reservation(args, dict(os.environ)), sort_keys=True))
     else:
         print(json.dumps(verify_phase(args.operation, args, dict(os.environ)), sort_keys=True))
 

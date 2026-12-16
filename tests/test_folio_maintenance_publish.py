@@ -94,8 +94,58 @@ class PublishPhaseTests(unittest.TestCase):
         result = gate.verify_phase("check-upload", self.upload_paths, {})
         self.readback.assert_called_once_with({}, DEPLOYMENT)
         self.assertEqual(result["expectedTransfer"], {"type": "zip", "clean": False, "restart": False})
+        self.assertEqual(result["reservationHeaders"]["If-None-Match"], "*")
         self.assertEqual(result["candidateSha"], TARGET)
         self.assertNotIn("publish_authorized", result)
+
+    def test_reservation_path_is_shared_by_all_uploads_for_one_live_deployment(self):
+        release = self.handoff["releasePlan"]
+        slot = gate.reservation_path(release)
+        self.assertRegex(slot, r"^folio-maintenance/used-slots/v1/[a-f0-9]{64}\.json$")
+        for changes in ({"operation": "rollback"}, {"archiveSha256": "a" * 64}, {"sourceRunId": "234"}):
+            self.assertEqual(gate.reservation_path({**release, **changes}), slot)
+        self.assertNotEqual(gate.reservation_path({**release, "expectedDeploymentId": OTHER_DEPLOYMENT}), slot)
+
+    def test_reservation_requires_exact_readback_and_separate_observations(self):
+        env = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "CONTROL_WORKFLOW_SHA": "f" * 40}
+        record, _ = gate.checked_reservation(self.upload_paths, env)
+        self.assertEqual(record["deploymentId"], DEPLOYMENT)
+        self.assertEqual(record["operation"], "maintenance-upload")
+        self.assertEqual(record["rollbackZipSha256"], self.handoff["rollbackZipSha256"])
+        created = {
+            "schemaVersion": 1, "path": record["path"], "principalId": DEPLOYMENT, "requestId": HOLD_ID,
+            "etag": '"0x0123"', "status": 201, "observedAt": "2026-01-01T12:21:00Z",
+        }
+        observed = {
+            **created, "principalId": OTHER_DEPLOYMENT, "requestId": "44444444-4444-4444-4444-444444444444",
+            "status": 200, "observedAt": "2026-01-01T12:21:01Z",
+        }
+        paths = self.upload_paths
+        paths.created = self.write("create", created)
+        paths.observed = self.write("readback", observed)
+        paths.record = self.write("slot-record", gate.reservation_bytes(record))
+        self.assertFalse(gate.verify_reservation(paths, env)["publishAuthorized"])
+        for updates, reason in (
+            ({"principalId": created["principalId"]}, "RESERVATION_READBACK_NOT_INDEPENDENT"),
+            ({"requestId": created["requestId"]}, "RESERVATION_READBACK_NOT_INDEPENDENT"),
+            ({"etag": '"0x999"'}, "RESERVATION_READBACK_NOT_INDEPENDENT"),
+            ({"path": "folio-maintenance/verification/v1/fixture.json"}, "RESERVATION_OBSERVATION_MISMATCH"),
+            ({"observedAt": "2026-01-01T12:20:59Z"}, "RESERVATION_OBSERVATION_OUTSIDE_WINDOW"),
+        ):
+            with self.subTest(updates=updates):
+                self.write("readback", {**observed, **updates})
+                with self.assertRaisesRegex(gate.Refusal, reason):
+                    gate.verify_reservation(paths, env)
+        self.write("readback", observed)
+        with self.assertRaisesRegex(gate.Refusal, "RESERVATION_READBACK_MISMATCH"):
+            gate.verify_reservation(paths, {**env, "GITHUB_RUN_ID": "234"})
+        with self.assertRaisesRegex(gate.Refusal, "INVALID_RESERVATION_RUN"):
+            gate.verify_reservation(paths, {**env, "GITHUB_RUN_ATTEMPT": "2"})
+        for refused_status in (403, 409, 412, 500):
+            self.write("create", {**created, "status": refused_status})
+            with self.subTest(refused_status=refused_status):
+                with self.assertRaisesRegex(gate.Refusal, "RESERVATION_OBSERVATION_MISMATCH"):
+                    gate.verify_reservation(paths, env)
 
     def test_changed_zip_and_stale_writer_refuse_before_provider_reads(self):
         self.clock.return_value = NOW + timedelta(minutes=2)
