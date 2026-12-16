@@ -23,6 +23,14 @@ The command checks both ZIPs, the committed migration, accepted rollback, old de
 
 The returned transfer settings specify ZIP upload with clean and restart both disabled. Azure documents these as distinct controls. The separate publisher needs production authorization and must record the provider response and resulting deployment ID. After an ambiguous transfer, reconcile the provider deployment and the installed contents before considering any retry. [Azure App Service ZIP deployment options](https://learn.microsoft.com/en-us/azure/app-service/deploy-zip)
 
+## Check production reservation evidence
+
+`check-upload` also returns the production reservation path and the conditional-create headers. The path depends on the exact Folio site and current active deployment. Updating the ZIP, phase plan, or run does not create another slot on that deployment.
+
+In the protected first-attempt run, use `reservation-intent` with the same arguments as `check-upload` to produce canonical record bytes. Pass those exact bytes to the separate create-only controller after deployment and writer-hold checks. After a single HTTP 201, have the independently scoped reader perform a conditional GET using the returned ETag. Run `check-reservation` with the same upload inputs followed by the create observation JSON, readback observation JSON, and exact downloaded record file. Each observation contains `schemaVersion`, `path`, `principalId`, `requestId`, `etag`, `status`, and `observedAt`.
+
+The protected workflow must authenticate the observation sources and confirm both principals and the approved container. Matching supplied files alone conveys no permission to upload. Both commands return review evidence and issue no storage write or OneDeploy request.
+
 ## Check activation while the candidate is installed under maintenance
 
 ```sh
