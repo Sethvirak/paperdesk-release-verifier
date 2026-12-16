@@ -1,11 +1,14 @@
 """Exercise the transfer gate and one-request transport without a provider connection."""
 
 import io
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from test_folio_maintenance_publisher import CONTEXT
+from test_folio_maintenance_handoff import DEPLOYMENT, NOW, TARGET, digest, evidence, serialized
 import folio_maintenance_transfer as transfer
 from verify_folio_pilot_azure import Refusal
 
@@ -65,3 +68,50 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
                              "Content-Length": "11"},
                 )
                 connection.close.assert_called_once_with()
+
+    def test_verified_transfer_uses_the_signed_zip_without_claiming_activation(self):
+        release, _, migration, _, package, _ = evidence()
+        handoff_digest = transfer.handoff.handoff_digest(release)
+        held = {
+            "schemaVersion": 1, "writerHoldId": "33333333-3333-4333-8333-333333333333",
+            "handoffPlanSha256": handoff_digest, "deploymentId": DEPLOYMENT,
+            "schemaContractSha256": release["afterSchemaContractSha256"], "observedAt": "2026-01-01T12:20:15Z",
+            "pausedSince": migration["writersPausedSince"], "runtimeSessions": 0, "state": "writers-fenced",
+        }
+        phase = {
+            "schemaVersion": 1, "handoffPlanSha256": handoff_digest, "writerHoldId": held["writerHoldId"],
+            "writerReceiptSha256": digest(serialized(held)), "installedManifestSha256": "e" * 64,
+            "notBefore": "2026-01-01T12:20:00Z", "expiresAt": "2026-01-01T12:28:00Z",
+        }
+        record = {"deploymentId": DEPLOYMENT, "phasePlanSha256": transfer.phase_digest("upload", phase),
+                  "handoffPlanSha256": handoff_digest, "candidateZipSha256": digest(package), "candidateSha": TARGET}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = SimpleNamespace(owner_evidence=root, verified_candidate=root, provider_scope=root / "scope",
+                                    writer_execution="writer", reader_execution="reader")
+            for name, contents in {"plan": phase, "handoff": release, "writer": held, "migration": migration,
+                                   "record": record, "candidate_zip": package}.items():
+                path = root / ("verified.zip" if name == "candidate_zip" else f"{name}.json")
+                path.write_bytes(contents if isinstance(contents, bytes) else serialized(contents))
+                setattr(paths, name, path)
+            receipt = {"recordSha256": digest(serialized(record)),
+                       "azureExecutionsVerified": {"writer": "writer", "reader": "reader"}}
+
+            def submitted(token, archive, length):
+                self.assertEqual(token, "fixture-token")
+                self.assertEqual(archive.read(), package)
+                self.assertEqual(length, len(package))
+                return 202
+
+            with patch.object(transfer, "verify_reservation", return_value=receipt), \
+                 patch.object(transfer.handoff, "utc_now", return_value=NOW), \
+                 patch.object(transfer.handoff, "require_maintenance_origins"), \
+                 patch.object(transfer, "require_writer_site") as site, \
+                 patch.object(transfer, "publisher_bearer", return_value="fixture-token") as bearer, \
+                 patch.object(transfer, "send_once", side_effect=submitted) as send:
+                result = transfer.publish(paths, self.env)
+            self.assertEqual(result["status"], "FOLIO_TRANSFER_SUBMITTED_AWAITING_INDEPENDENT_READBACK")
+            self.assertEqual(result["candidateSha"], TARGET)
+            bearer.assert_called_once()
+            site.assert_called_once_with("fixture-token", self.env["FOLIO_PILOT_AZURE_SUBSCRIPTION_ID"], DEPLOYMENT)
+            send.assert_called_once()
