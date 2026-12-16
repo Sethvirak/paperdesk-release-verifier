@@ -28,6 +28,9 @@ private topology and receipts in the operator's protected evidence storage.
 
 ## Follow-up for a separate operator review
 
+Review the [Folio first registry import plan](folio-first-registry-import.md)
+and its authorization executor before preparing the operator signing packet.
+
 - Identify the exact existing Folio site, plan and network access for the
   private release bridge. Prepare the Folio-specific signed authorization and
   evidence for a separate review. Stop if the design requires scaling B1 or
