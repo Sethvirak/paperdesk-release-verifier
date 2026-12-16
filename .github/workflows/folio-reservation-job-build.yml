@@ -37,7 +37,7 @@ jobs:
             ssh-keygen -Y verify -f allowed-signers -I folio-production-owner \
               -n folio-maintenance-owner-v1-reservation-proof -s approval.sig < approval
           '
-          for mode in reserve readback; do
+          for mode in reserve readback production-readback; do
             status=0
             output="$(docker run --rm --network none folio-reservation-proof:check "$mode" 2>&1)" || status="$?"
             test "$status" -eq 1

@@ -31,6 +31,8 @@ In the protected first-attempt run, use `reservation-intent` with the same argum
 
 The protected workflow must authenticate the observation sources and confirm both principals and the approved container. Matching supplied files alone conveys no permission to upload. Both commands return review evidence and issue no storage write or OneDeploy request.
 
+The private reservation reader job has a `production-readback` command for an approved production record. Supply the exact canonical record, creation observation, and a time-limited owner signature in the `folio-maintenance-owner-v1-production-reservation-readback` namespace. The signed document includes `schemaVersion`, `phase`, `account`, `tenantId`, `writerPrincipalId`, `readerPrincipalId`, `recordSha256`, `notBefore`, and `expiresAt`. The command checks the private job identity and makes one conditional GET for the exact production path. It returns the read observation and exact byte digest. Its output grants no publication authority.
+
 ## Check activation while the candidate is installed under maintenance
 
 ```sh
