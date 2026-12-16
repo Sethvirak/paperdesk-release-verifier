@@ -23,6 +23,10 @@ on:
       reviewed_zip_sha256:
         description: Reviewed OneDeploy ZIP digest
         type: string
+      use_submitted_evidence:
+        description: Wait for a separate protected owner-evidence submission
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -57,7 +61,7 @@ jobs:
         run: python3 -B scripts/folio_maintenance_publisher.py
 
       - name: Resolve the independently verified source artifacts
-        if: inputs.mode == 'review-candidate' || inputs.mode == 'review-archived-owner-phase'
+        if: contains(fromJSON('["review-candidate","review-archived-owner-phase","submit-owner-evidence"]'), inputs.mode)
         id: candidate_source
         env:
           CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
@@ -66,7 +70,7 @@ jobs:
         run: python3 -B scripts/folio_maintenance_candidate.py source
 
       - name: Download the verified runtime
-        if: inputs.mode == 'review-candidate' || inputs.mode == 'review-archived-owner-phase'
+        if: contains(fromJSON('["review-candidate","review-archived-owner-phase","submit-owner-evidence"]'), inputs.mode)
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           artifact-ids: ${{ steps.candidate_source.outputs.runtime_id }}
@@ -75,7 +79,7 @@ jobs:
           run-id: ${{ inputs.candidate_source_run_id }}
 
       - name: Download the independent verification receipt
-        if: inputs.mode == 'review-candidate' || inputs.mode == 'review-archived-owner-phase'
+        if: contains(fromJSON('["review-candidate","review-archived-owner-phase","submit-owner-evidence"]'), inputs.mode)
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           artifact-ids: ${{ steps.candidate_source.outputs.receipt_id }}
@@ -104,10 +108,28 @@ jobs:
           retention-days: 3
 
       - name: Read owner phase evidence from this run
-        if: inputs.mode == 'review-owner-phase' || inputs.mode == 'review-archived-owner-phase'
+        if: inputs.mode == 'review-owner-phase' || (inputs.mode == 'review-archived-owner-phase' && !inputs.use_submitted_evidence)
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: folio-maintenance-owner-approval
+          path: ${{ runner.temp }}/folio-maintenance-owner-approval
+
+      - name: Await evidence from the pinned first-party submission run
+        if: inputs.mode == 'review-archived-owner-phase' && inputs.use_submitted_evidence
+        id: submitted_owner_evidence
+        env:
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/folio_maintenance_evidence.py await
+
+      - name: Download the approved run-bound owner evidence artifact
+        if: inputs.mode == 'review-archived-owner-phase' && inputs.use_submitted_evidence
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ steps.submitted_owner_evidence.outputs.artifact_id }}
+          run-id: ${{ steps.submitted_owner_evidence.outputs.producer_run_id }}
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/folio-maintenance-owner-approval
 
       - name: Verify the Folio owner signature and phase bindings
@@ -124,6 +146,27 @@ jobs:
             evidence+=("$RUNNER_TEMP/folio-candidate-review")
           fi
           python3 -B scripts/folio_maintenance_owner_approval.py "${evidence[@]}"
+
+      - name: Validate evidence for the waiting Folio release run
+        if: inputs.mode == 'submit-owner-evidence'
+        id: submit_evidence
+        env:
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/folio_maintenance_evidence.py \
+            "$RUNNER_TEMP/folio-submitted-owner-evidence" "$RUNNER_TEMP/folio-candidate-review"
+
+      - name: Save the exact signed owner evidence in the private application repository
+        if: inputs.mode == 'submit-owner-evidence'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ steps.submit_evidence.outputs.artifact_name }}
+          path: ${{ runner.temp }}/folio-submitted-owner-evidence
+          if-no-files-found: error
+          retention-days: 1
 
   publish:
     if: ${{ false }}
