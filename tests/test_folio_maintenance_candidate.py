@@ -4,6 +4,7 @@ from copy import deepcopy
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import tarfile
 import tempfile
@@ -25,6 +26,24 @@ ARCHIVE = "ad" * 32
 ZIP = "ab" * 32
 REPO_ID = int(review.CALLER_ID)
 OWNER_ID = int(review.OWNER_ID)
+
+
+class CandidateWorkflowTests(unittest.TestCase):
+    def test_both_candidate_commands_get_workflow_identity_at_step_scope(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/folio-maintenance-publisher.yml").read_text(encoding="utf-8")
+        job_header, _, steps = workflow.partition("    steps:\n")
+        self.assertNotIn("job.workflow_", job_header)
+        step_blocks = re.split(r"(?m)^      - name: ", steps)
+        for command in ("source", "package"):
+            with self.subTest(command=command):
+                invocation = f"python3 -B scripts/folio_maintenance_candidate.py {command}"
+                matching_steps = [step for step in step_blocks if invocation in step]
+                self.assertEqual(len(matching_steps), 1)
+                environment = re.search(r"(?m)^        env:\n((?:^          [^\n]*\n)+)", matching_steps[0])
+                self.assertIsNotNone(environment)
+                self.assertIn("          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}", environment[1])
+                self.assertIn("          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}", environment[1])
 
 
 class CandidateReviewTests(unittest.TestCase):
