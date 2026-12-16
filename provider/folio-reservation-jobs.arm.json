@@ -27,7 +27,7 @@
   "resources": [
     {
       "type": "Microsoft.App/managedEnvironments",
-      "apiVersion": "2025-01-01",
+      "apiVersion": "2025-07-01",
       "name": "[parameters('environmentName')]",
       "location": "[parameters('location')]",
       "tags": {
