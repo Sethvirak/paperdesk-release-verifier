@@ -25,6 +25,16 @@ def read_input(env, name, limit):
 
 def run_job(mode, env):
     limit = proof.handoff.RECEIPT_LIMIT
+    if mode == "production-readback":
+        from provider import folio_production_readback
+
+        return folio_production_readback.readback(
+            read_input(env, "FOLIO_READER_APPROVAL_B64", limit),
+            read_input(env, "FOLIO_READER_SIGNATURE_B64", limit),
+            read_input(env, "FOLIO_RESERVATION_RECORD_B64", limit),
+            proof.handoff.strict_json(read_input(env, "FOLIO_RESERVATION_CREATE_B64", limit)),
+            env,
+        )
     approval = read_input(env, "FOLIO_PROOF_APPROVAL_B64", limit)
     signature = read_input(env, "FOLIO_PROOF_SIGNATURE_B64", limit)
     receipt = None
@@ -36,7 +46,7 @@ def run_job(mode, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("reserve", "readback"))
+    parser.add_argument("mode", choices=("reserve", "readback", "production-readback"))
     args = parser.parse_args()
     try:
         result = run_job(args.mode, os.environ)
