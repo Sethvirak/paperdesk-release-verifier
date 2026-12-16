@@ -1,0 +1,97 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "environmentName": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 20
+    },
+    "location": {
+      "type": "string"
+    },
+    "approvedSubnetResourceId": {
+      "type": "string"
+    },
+    "reviewedImageDigest": {
+      "type": "string",
+      "metadata": {
+        "description": "Registry image reference containing the reviewed @sha256 digest."
+      }
+    }
+  },
+  "variables": {
+    "jobModes": ["reserve", "readback"],
+    "environmentId": "[resourceId('Microsoft.App/managedEnvironments', parameters('environmentName'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.App/managedEnvironments",
+      "apiVersion": "2025-07-01",
+      "name": "[parameters('environmentName')]",
+      "location": "[parameters('location')]",
+      "tags": {
+        "purpose": "folio-synthetic-reservation-proof"
+      },
+      "properties": {
+        "publicNetworkAccess": "Disabled",
+        "vnetConfiguration": {
+          "infrastructureSubnetId": "[parameters('approvedSubnetResourceId')]",
+          "internal": true
+        },
+        "workloadProfiles": [
+          {
+            "name": "Consumption",
+            "workloadProfileType": "Consumption"
+          }
+        ],
+        "appLogsConfiguration": {
+          "destination": "azure-monitor"
+        }
+      }
+    },
+    {
+      "copy": {
+        "name": "folioProofJob",
+        "count": "[length(variables('jobModes'))]"
+      },
+      "type": "Microsoft.App/jobs",
+      "apiVersion": "2025-01-01",
+      "name": "[format('{0}-{1}', parameters('environmentName'), variables('jobModes')[copyIndex()])]",
+      "location": "[parameters('location')]",
+      "tags": {
+        "purpose": "folio-synthetic-reservation-proof"
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "dependsOn": ["[variables('environmentId')]"],
+      "properties": {
+        "environmentId": "[variables('environmentId')]",
+        "workloadProfileName": "Consumption",
+        "configuration": {
+          "triggerType": "Manual",
+          "replicaTimeout": 180,
+          "replicaRetryLimit": 0,
+          "manualTriggerConfig": {
+            "replicaCompletionCount": 1,
+            "parallelism": 1
+          }
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "reservation-proof",
+              "image": "[parameters('reviewedImageDigest')]",
+              "args": ["[variables('jobModes')[copyIndex()]]"],
+              "resources": {
+                "cpu": 0.25,
+                "memory": "0.5Gi"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
