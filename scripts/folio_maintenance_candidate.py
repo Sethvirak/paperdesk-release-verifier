@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from folio_maintenance_handoff import read_document, strict_json
-from folio_maintenance_publisher import review_source
+from folio_maintenance_publisher import ARCHIVED_OWNER_MODE, review_source
 from folio_single_onedeploy import CALLER_ID, CALLER_REPO, DIGEST, convert_runtime
 from verify_folio_pilot_azure import OWNER_ID, Refusal, SHA, require
 
@@ -25,7 +25,9 @@ RUN_ID = re.compile(r"[1-9][0-9]{0,19}")
 
 
 def review_inputs(env):
-    review_source(env, mode=MODE)
+    mode = env.get("FOLIO_MAINTENANCE_MODE")
+    require(mode in {MODE, ARCHIVED_OWNER_MODE}, "INVALID_FOLIO_CANDIDATE_REVIEW_MODE")
+    review_source(env, mode=mode)
     candidate = env.get("FOLIO_CANDIDATE_SHA", "")
     run_id = env.get("FOLIO_CANDIDATE_SOURCE_RUN_ID", "")
     require(SHA.fullmatch(candidate) and RUN_ID.fullmatch(run_id), "INVALID_FOLIO_CANDIDATE_COORDINATES")

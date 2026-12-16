@@ -131,6 +131,53 @@ class OwnerApprovalTests(unittest.TestCase):
         with self.assertRaisesRegex(owner.Refusal, "FOLIO_OWNER_SIGNER_NOT_ENROLLED"):
             owner.verify_owner_phase("upload", self.root, self.env)
 
+    def test_archived_phase_binds_the_signed_caller_and_independently_verified_package(self):
+        caller = "c" * 40
+        release = self.release["releasePlan"]
+        release["sourceRunAttempt"] = "1"
+        self.plan["handoffPlanSha256"] = owner.handoff.handoff_digest(self.release)
+        self.write("handoff.json", self.release)
+        self.write("phase.json", self.plan)
+        self.record.update(callerSha=caller, handoffPlanSha256=self.plan["handoffPlanSha256"],
+                           phasePlanSha256=phase_digest("upload", self.plan))
+        env = {
+            **self.env,
+            "GITHUB_SHA": caller,
+            "FOLIO_MAINTENANCE_MODE": owner.ARCHIVED_OWNER_MODE,
+            "FOLIO_CANDIDATE_SHA": release["candidateSha"],
+            "FOLIO_CANDIDATE_SOURCE_RUN_ID": release["sourceRunId"],
+            "FOLIO_REVIEWED_ARCHIVE_SHA256": release["archiveSha256"],
+            "FOLIO_REVIEWED_ZIP_SHA256": self.release["preparedZipSha256"],
+        }
+        candidate = self.root / "candidate"
+        self.sign()
+
+        with patch("folio_maintenance_candidate.review_candidate_package") as verify_package:
+            for key, value in (
+                ("FOLIO_CANDIDATE_SHA", "d" * 40),
+                ("FOLIO_CANDIDATE_SOURCE_RUN_ID", "222"),
+                ("FOLIO_REVIEWED_ARCHIVE_SHA256", "2" * 64),
+                ("FOLIO_REVIEWED_ZIP_SHA256", "e" * 64),
+            ):
+                with self.subTest(key=key), self.assertRaisesRegex(owner.Refusal, "ARCHIVED_PACKAGE_SCOPE_MISMATCH"):
+                    owner.verify_owner_phase("upload", self.root, {**env, key: value}, candidate)
+            with self.assertRaisesRegex(owner.Refusal, "APPROVAL_SCOPE_MISMATCH"):
+                owner.verify_owner_phase("upload", self.root, {**env, "GITHUB_SHA": "f" * 40}, candidate)
+            with self.assertRaisesRegex(owner.Refusal, "ARCHIVED_PACKAGE_SCOPE_MISMATCH"):
+                owner.verify_owner_phase("upload", self.root, env)
+            verify_package.assert_not_called()
+
+            verify_package.side_effect = owner.Refusal("FOLIO_REVIEWED_ZIP_DIGEST_MISMATCH")
+            with self.assertRaisesRegex(owner.Refusal, "REVIEWED_ZIP_DIGEST_MISMATCH"):
+                owner.verify_owner_phase("upload", self.root, env, candidate)
+            verify_package.side_effect = None
+            result = owner.verify_owner_phase("upload", self.root, env, candidate)
+            self.assertFalse(result["publishAuthorized"])
+            package_dir, output, context = verify_package.call_args.args
+            self.assertEqual(package_dir, candidate)
+            self.assertEqual(output.name, "folio-onedeploy.zip")
+            self.assertEqual(context, env)
+
 
 if __name__ == "__main__":
     unittest.main()
