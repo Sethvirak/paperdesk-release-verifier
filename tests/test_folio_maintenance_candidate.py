@@ -35,15 +35,16 @@ class CandidateWorkflowTests(unittest.TestCase):
         job_header, _, steps = workflow.partition("    steps:\n")
         self.assertNotIn("job.workflow_", job_header)
         step_blocks = re.split(r"(?m)^      - name: ", steps)
-        for command in ("source", "package"):
+        for command, expected_count in (("source", 1), ("package", 2)):
             with self.subTest(command=command):
                 invocation = f"python3 -B scripts/folio_maintenance_candidate.py {command}"
                 matching_steps = [step for step in step_blocks if invocation in step]
-                self.assertEqual(len(matching_steps), 1)
-                environment = re.search(r"(?m)^        env:\n((?:^          [^\n]*\n)+)", matching_steps[0])
-                self.assertIsNotNone(environment)
-                self.assertIn("          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}", environment[1])
-                self.assertIn("          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}", environment[1])
+                self.assertEqual(len(matching_steps), expected_count)
+                for step in matching_steps:
+                    environment = re.search(r"(?m)^        env:\n((?:^          [^\n]*\n)+)", step)
+                    self.assertIsNotNone(environment)
+                    self.assertIn("          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}", environment[1])
+                    self.assertIn("          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}", environment[1])
 
 
 class CandidateReviewTests(unittest.TestCase):

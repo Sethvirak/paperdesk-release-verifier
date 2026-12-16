@@ -1,0 +1,67 @@
+"""Exercise the transfer gate and one-request transport without a provider connection."""
+
+import io
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from test_folio_maintenance_publisher import CONTEXT
+import folio_maintenance_transfer as transfer
+from verify_folio_pilot_azure import Refusal
+
+
+class FolioMaintenanceTransferTests(unittest.TestCase):
+    def setUp(self):
+        self.env = {
+            **CONTEXT,
+            "FOLIO_MAINTENANCE_MODE": transfer.ARCHIVED_OWNER_MODE,
+            "FOLIO_ACTIVE_PUBLISHER_SHA": CONTEXT["CONTROL_WORKFLOW_SHA"],
+            "FOLIO_PILOT_READER_CLIENT_ID": "11111111-1111-4111-8111-111111111111",
+            "FOLIO_MAINTENANCE_PUBLISHER_CLIENT_ID": "22222222-2222-4222-8222-222222222222",
+            "FOLIO_PILOT_AZURE_TENANT_ID": "33333333-3333-4333-8333-333333333333",
+            "FOLIO_PILOT_AZURE_SUBSCRIPTION_ID": "9c4e0d0d-602f-4cde-84bd-337250e5b64c",
+        }
+
+    def test_unapproved_workflow_or_same_principal_stops_before_azure(self):
+        for env, reason in (
+            ({**self.env, "FOLIO_ACTIVE_PUBLISHER_SHA": ""}, "FOLIO_PUBLISHER_REVISION_NOT_APPROVED"),
+            ({**self.env, "FOLIO_MAINTENANCE_PUBLISHER_CLIENT_ID": self.env["FOLIO_PILOT_READER_CLIENT_ID"]},
+             "UNEXPECTED_FOLIO_PUBLISHER_IDENTITY"),
+            ({**self.env, "GITHUB_RUN_ATTEMPT": "2"}, "MAINTENANCE_PUBLISHER_INVALID_REVIEW_CONTEXT"),
+        ):
+            with self.subTest(reason=reason), patch.object(transfer, "verify_reservation") as reservation:
+                with self.assertRaisesRegex(Refusal, reason):
+                    transfer.publish(SimpleNamespace(), env)
+                reservation.assert_not_called()
+
+    def test_no_token_exchange_without_independent_execution_evidence(self):
+        paths = SimpleNamespace(owner_evidence="evidence", verified_candidate="candidate", provider_scope="scope",
+                                writer_execution="writer", reader_execution="reader")
+        with patch.object(transfer, "verify_reservation", return_value={"publishAuthorized": False}), \
+             patch.object(transfer, "publisher_bearer") as bearer, patch.object(transfer, "send_once") as send:
+            with self.assertRaisesRegex(Refusal, "FOLIO_TRANSFER_PROVIDER_EVIDENCE_MISSING"):
+                transfer.publish(paths, self.env)
+            bearer.assert_not_called()
+            send.assert_not_called()
+
+    def test_one_post_to_exact_kudu_host_for_each_transport_attempt(self):
+        for status in (202, 403, 503):
+            with self.subTest(status=status), patch.object(transfer, "HTTPSConnection") as dial:
+                connection = dial.return_value
+                connection.getresponse.return_value.status = status
+                archive = io.BytesIO(b"fixture zip")
+                if status == 202:
+                    self.assertEqual(transfer.send_once("fixture-token", archive, 11), 202)
+                else:
+                    with self.assertRaisesRegex(Refusal, "FOLIO_TRANSFER_RESPONSE_UNCONFIRMED"):
+                        transfer.send_once("fixture-token", archive, 11)
+                dial.assert_called_once_with(
+                    "paperdesk-folio-pilot-sea-202611-d8d4g2bzf3deakef.scm.southeastasia-01.azurewebsites.net",
+                    timeout=1200,
+                )
+                connection.request.assert_called_once_with(
+                    "POST", "/api/publish?type=zip&clean=false&restart=false", body=archive,
+                    headers={"Authorization": "Bearer fixture-token", "Content-Type": "application/zip",
+                             "Content-Length": "11"},
+                )
+                connection.close.assert_called_once_with()
