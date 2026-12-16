@@ -1,0 +1,35 @@
+name: Folio reservation job build
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/folio-maintenance-owner-trust.json
+      - .github/workflows/folio-reservation-job-build.yml
+      - provider/**
+      - scripts/**
+      - tests/test_folio_reservation_job.py
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+
+      - name: Build proof image and check that unsigned starts fail closed
+        run: |
+          set -euo pipefail
+          docker build --file provider/folio-reservation-job.Dockerfile --tag folio-reservation-proof:check .
+          for mode in reserve readback; do
+            status=0
+            output="$(docker run --rm --network none folio-reservation-proof:check "$mode" 2>&1)" || status="$?"
+            test "$status" -eq 1
+            test "$output" = '{"event": "reservation-proof-refused", "reason": "INVALID_FOLIO_JOB_INPUT_SIZE"}'
+          done
