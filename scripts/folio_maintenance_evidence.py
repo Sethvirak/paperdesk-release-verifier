@@ -21,6 +21,7 @@ FILE_NAMES = {
     "handoff.json", "phase.json", "owner-approval.json", "owner-approval.json.sig",
     "baseline.json", "migration.json", "rollback.json", "writer.json",
 }
+TRANSFER_FILES = {"reservation-record.json", "created.json", "observed.json", "azure-executions.json"}
 MAX_BUNDLE = 60000
 WAIT_SECONDS = 480
 
@@ -51,7 +52,8 @@ def target_context(env, run_id, github=github_json):
 def unpack(encoded):
     require(isinstance(encoded, str) and 0 < len(encoded) <= MAX_BUNDLE, "INVALID_FOLIO_EVIDENCE_SIZE")
     files = handoff.strict_json(base64.b64decode(encoded, validate=True))
-    require(isinstance(files, dict) and set(files) == FILE_NAMES, "INVALID_FOLIO_EVIDENCE_FILES")
+    require(isinstance(files, dict) and set(files) in (FILE_NAMES, FILE_NAMES | TRANSFER_FILES),
+            "INVALID_FOLIO_EVIDENCE_FILES")
     result = {}
     for name, contents in files.items():
         require(isinstance(contents, str), "INVALID_FOLIO_EVIDENCE_ENCODING")

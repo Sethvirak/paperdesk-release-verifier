@@ -27,6 +27,17 @@ on:
         description: Wait for a separate protected owner-evidence submission
         type: boolean
         default: false
+    outputs:
+      owner_phase_verified:
+        value: ${{ jobs.review.outputs.owner_phase_verified }}
+      owner_artifact_id:
+        value: ${{ jobs.review.outputs.owner_artifact_id }}
+      owner_producer_run_id:
+        value: ${{ jobs.review.outputs.owner_producer_run_id }}
+      runtime_artifact_id:
+        value: ${{ jobs.review.outputs.runtime_artifact_id }}
+      receipt_artifact_id:
+        value: ${{ jobs.review.outputs.receipt_artifact_id }}
 
 permissions: {}
 
@@ -34,6 +45,12 @@ jobs:
   review:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      owner_phase_verified: ${{ steps.owner_phase.outputs.verified }}
+      owner_artifact_id: ${{ steps.submitted_owner_evidence.outputs.artifact_id }}
+      owner_producer_run_id: ${{ steps.submitted_owner_evidence.outputs.producer_run_id }}
+      runtime_artifact_id: ${{ steps.candidate_source.outputs.runtime_id }}
+      receipt_artifact_id: ${{ steps.candidate_source.outputs.receipt_id }}
     env:
       FOLIO_MAINTENANCE_MODE: ${{ inputs.mode }}
       FOLIO_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
@@ -134,6 +151,7 @@ jobs:
 
       - name: Verify the Folio owner signature and phase bindings
         if: inputs.mode == 'review-owner-phase' || inputs.mode == 'review-archived-owner-phase'
+        id: owner_phase
         env:
           FOLIO_MAINTENANCE_MODE: ${{ inputs.mode }}
           FOLIO_OWNER_PHASE: ${{ inputs.phase }}
@@ -146,6 +164,7 @@ jobs:
             evidence+=("$RUNNER_TEMP/folio-candidate-review")
           fi
           python3 -B scripts/folio_maintenance_owner_approval.py "${evidence[@]}"
+          printf '%s\n' 'verified=true' >> "$GITHUB_OUTPUT"
 
       - name: Validate evidence for the waiting Folio release run
         if: inputs.mode == 'submit-owner-evidence'
