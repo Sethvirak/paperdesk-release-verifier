@@ -130,12 +130,30 @@ def verify_reservation(paths, env):
     expected = reservation_bytes(record)
     _, read_digest = handoff.read_document(paths.record)
     require(hmac.compare_digest(hashlib.sha256(expected).hexdigest(), read_digest), "RESERVATION_READBACK_MISMATCH")
-    return {
+    receipt = {
         "status": "FOLIO_RESERVATION_EVIDENCE_MATCHED",
         "path": record["path"],
         "recordSha256": read_digest,
         "publishAuthorized": False,
     }
+    provider_config = getattr(paths, "provider_scope", None)
+    if provider_config is not None:
+        from folio_maintenance_reservation_observer import check_provider_receipts
+
+        scopes, _ = handoff.read_document(provider_config)
+        handoff.exact_document(scopes, {"schemaVersion", "writer", "reader"}, "INVALID_FOLIO_RESERVATION_PROVIDER_SCOPE")
+        executors = {"writer": paths.writer_execution, "reader": paths.reader_execution}
+        observations = {"writer": created, "reader": observed}
+        receipt["azureExecutionsVerified"] = check_provider_receipts(
+            env, {role: scopes[role] for role in executors}, executors, observations, read_digest,
+        )
+        handoff.require_readback(env, record["deploymentId"])
+        now = handoff.utc_now()
+        require_window(plan, now)
+        writer = handoff.read_bound_receipt(paths.writer, plan["writerReceiptSha256"])
+        require(timedelta(0) <= now - approval_time(writer["observedAt"]) <= WRITER_MAX_AGE,
+                "WRITER_RECEIPT_EXPIRED")
+    return receipt
 
 
 def installed_deployment(plan, upload_plan, handoff_plan, installed, not_after):
@@ -323,9 +341,16 @@ def main():
         if operation in {"check-upload", "reservation-intent", "check-reservation"}:
             command.add_argument("--owner-evidence", type=Path)
             command.add_argument("--verified-candidate", type=Path)
+        if operation == "check-reservation":
+            command.add_argument("--provider-scope", type=Path)
+            command.add_argument("--writer-execution")
+            command.add_argument("--reader-execution")
     args = parser.parse_args()
     require(bool(getattr(args, "owner_evidence", None)) == bool(getattr(args, "verified_candidate", None)),
             "EXPECTED_OWNER_AND_CANDIDATE_EVIDENCE")
+    if args.operation == "check-reservation":
+        provider_args = (args.provider_scope, args.writer_execution, args.reader_execution)
+        require(not any(provider_args) or all(provider_args), "EXPECTED_COMPLETE_RESERVATION_PROVIDER_SCOPE")
     if args.operation == "plan-digest":
         print(phase_digest(args.phase, handoff.read_document(args.plan)[0]))
     elif args.operation == "reservation-intent":
