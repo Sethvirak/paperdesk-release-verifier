@@ -33,6 +33,9 @@ class StorageFixture:
         self.lock = threading.Lock()
         self.body = None
         self.calls = []
+        self.client_ids = []
+        self.transport_failure = False
+        self.denial_headers = {"x-ms-error-code": "AuthorizationFailure"}
         self.token_calls = 0
         self.deny = False
 
@@ -51,11 +54,14 @@ class StorageFixture:
             request = {"x-ms-request-id": f"33333333-0000-0000-0000-{len(self.calls):012d}"}
             if method == "PUT":
                 assert headers["If-None-Match"] == "*"
+                self.client_ids.append(headers["x-ms-client-request-id"])
+                if self.transport_failure and len(self.client_ids) == 1:
+                    raise OSError("fixture private transport details")
                 if self.body is None:
                     self.body = body
                     return Response(201, url, b"", {**request, "etag": '"0x1A"'})
                 if self.deny:
-                    return Response(403, url, b"", {**request, "x-ms-error-code": "AuthorizationFailure"})
+                    return Response(403, url, b"fixture private response", {**request, **self.denial_headers})
                 return Response(412, url, b"", {**request, "x-ms-error-code": "ConditionNotMet"})
             assert method == "GET" and headers["If-Match"] == '"0x1A"'
             return Response(200, url, self.body, {**request, "ETag": '"0x1A"'})
@@ -96,8 +102,9 @@ class FolioReservationProofTest(unittest.TestCase):
     def setUp(self):
         self.http = StorageFixture()
 
-    def run_proof(self, mode, receipt=None, *, raw=None, now=current_time):
-        return proof.run(mode, raw or self.raw, self.signature, receipt, env=ENV, http=self.http, now=now)
+    def run_proof(self, mode, receipt=None, *, raw=None, now=current_time, report_write_attempts=None):
+        return proof.run(mode, raw or self.raw, self.signature, receipt, env=ENV, http=self.http, now=now,
+                         report_write_attempts=report_write_attempts)
 
     def test_concurrent_create_and_distinct_readback(self):
         receipt = self.run_proof("reserve")
@@ -113,10 +120,45 @@ class FolioReservationProofTest(unittest.TestCase):
         with self.assertRaisesRegex(proof.Refusal, "AZURE_CONDITIONAL_CREATE_UNPROVEN"):
             self.run_proof("reserve")
 
-    def test_forbidden_is_not_a_duplicate(self):
+    def test_forbidden_is_not_a_duplicate_and_records_both_responses(self):
         self.http.deny = True
+        records = []
         with self.assertRaisesRegex(proof.Refusal, "AZURE_CONDITIONAL_CREATE_UNPROVEN"):
-            self.run_proof("reserve")
+            self.run_proof("reserve", report_write_attempts=records.append)
+        self.assertEqual(self.http.calls, ["PUT", "PUT"])
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["event"], "reservation-write-diagnostics")
+        self.assertEqual(records[0]["proofId"], PROOF_ID)
+        attempts = sorted(records[0]["attempts"], key=lambda attempt: attempt["status"])
+        self.assertEqual({attempt["clientRequestId"] for attempt in attempts}, set(self.http.client_ids))
+        self.assertEqual(len(set(self.http.client_ids)), 2)
+        self.assertTrue(all(proof.GUID.fullmatch(client_id) for client_id in self.http.client_ids))
+        self.assertEqual([(a["status"], a["errorCode"], a["requestId"]) for a in attempts], [
+            (201, None, "33333333-0000-0000-0000-000000000001"),
+            (403, "AuthorizationFailure", "33333333-0000-0000-0000-000000000002"),
+        ])
+        self.assertNotIn("fixture private response", json.dumps(records))
+
+    def test_denial_diagnostics_exclude_unexpected_header_values(self):
+        self.http.deny = True
+        self.http.denial_headers = {"x-ms-error-code": "private header text", "x-ms-request-id": "not an id"}
+        records = []
+        with self.assertRaisesRegex(proof.Refusal, "AZURE_CONDITIONAL_CREATE_UNPROVEN"):
+            self.run_proof("reserve", report_write_attempts=records.append)
+        forbidden = next(attempt for attempt in records[0]["attempts"] if attempt["status"] == 403)
+        self.assertIsNone(forbidden["errorCode"])
+        self.assertIsNone(forbidden["requestId"])
+
+    def test_transport_failure_keeps_other_response_and_refuses(self):
+        self.http.transport_failure = True
+        records = []
+        with self.assertRaises(OSError):
+            self.run_proof("reserve", report_write_attempts=records.append)
+        self.assertEqual(self.http.calls, ["PUT", "PUT"])
+        self.assertEqual(len(records), 1)
+        self.assertTrue(any(attempt.get("status") == 201 for attempt in records[0]["attempts"]))
+        self.assertTrue(any(attempt.get("failureType") == "OSError" for attempt in records[0]["attempts"]))
+        self.assertNotIn("fixture private transport details", json.dumps(records))
 
     def test_writer_cannot_supply_readback(self):
         receipt = self.run_proof("reserve")

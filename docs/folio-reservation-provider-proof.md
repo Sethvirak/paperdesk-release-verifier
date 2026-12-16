@@ -13,7 +13,7 @@ python -B -m provider.folio_reservation_proof reserve approval.json approval.jso
 python -B -m provider.folio_reservation_proof readback approval.json approval.json.sig writer-receipt.json
 ```
 
-Require one Azure HTTP 201 and one recognized conditional or immutability conflict, distinct Azure request IDs, and matching bytes and ETag on independent readback. A refusal, timeout, ambiguous result, or unavailable identity leaves the proof pending. Reconcile the proof key through the reader before a new attempt. The tiny synthetic record follows the container's locked retention policy. The commands contact only the App Service identity endpoint and Blob Storage and grant no permission to publish Folio.
+Require one Azure HTTP 201 and one recognized conditional or immutability conflict, distinct Azure request IDs, and matching bytes and ETag on independent readback. A refusal, timeout, ambiguous result, or unavailable identity leaves the proof pending. Reconcile the proof key through the reader before a new attempt. The writer logs a separate diagnostic record with each client request ID, any Azure request ID, HTTP status, and Azure error code. A transport failure records only the exception type in place of response fields. Keep these diagnostics with the signed proof in the private release record. The tiny synthetic record follows the container's locked retention policy. The commands contact only the App Service identity endpoint and Blob Storage and grant no permission to publish Folio.
 
 Verify offline with `python -B -m unittest discover -s tests -p 'test_folio_reservation_proof.py' -v`. The tests use disposable SSH keys, simulated identities and simulated storage. Azure execution is a separate observation.
 

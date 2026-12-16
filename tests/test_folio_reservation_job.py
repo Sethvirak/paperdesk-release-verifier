@@ -32,7 +32,8 @@ class FolioReservationJobTest(unittest.TestCase):
         }
         with patch.object(job.proof, "run", return_value={"publishAuthorized": False}) as verifier:
             self.assertEqual(job.run_job("readback", env), {"publishAuthorized": False})
-        verifier.assert_called_once_with("readback", approval, signature, receipt, env=env)
+        verifier.assert_called_once_with("readback", approval, signature, receipt, env=env,
+                                         report_write_attempts=job.proof.write_attempts_to_stderr)
 
     def test_invalid_encoded_data_is_refused_without_printing_it(self):
         with self.assertRaisesRegex(job.proof.Refusal, "INVALID_FOLIO_JOB_INPUT_ENCODING"):

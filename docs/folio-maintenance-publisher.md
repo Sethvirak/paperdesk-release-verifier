@@ -33,3 +33,9 @@ The enrolled owner signs the exact JSON bytes with SSH Ed25519 and the namespace
 An approval review yields a signature receipt with publishAuthorized set to false. A future production executor must still verify independent package and deployment evidence, an ongoing writer hold, and a fresh rollback path. It must require the exact phase signature before requesting any writer token, then reserve the single upload through the approved immutable controller. The protected caller, enrollment of the owner signing key, other maintenance phase controls, and Azure writer activation have separate review and verification.
 
 Run python -B -m unittest discover -s tests -p "test_folio_maintenance*.py" for the handoff, phase and publisher checks. The owner tests generate disposable keys and exercise real OpenSSH signatures, authorization scopes, replay refusal, and expiry without provider access.
+
+## Review a previously verified candidate
+
+The protected application caller can select the review-candidate mode for an already verified main-branch build. Pin the exact candidate commit, first source run, reviewed runtime archive SHA-256, and reviewed OneDeploy ZIP SHA-256 in the application caller. The review checks the candidate's ancestry from the exact caller commit, the successful pinned independent verifier, and the verified runtime and receipt from that source run. It reconstructs the ZIP with the existing archive converter and compares it to the reviewed ZIP digest. The artifact contains only a small review receipt with separate candidate, caller and reusable-workflow revisions.
+
+This package review uses GitHub read permissions and keeps the publishing job disabled. The receipt has publishAuthorized set to false. Owner phase approval, migration, startup, rollback and the Azure one-use receipt continue to have their existing gates.

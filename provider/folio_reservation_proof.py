@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 from urllib.parse import urlencode, urlsplit
+from uuid import uuid4
 
 from provider import private_release_bridge_azure as azure
 from scripts import private_release_mailbox as mailbox
@@ -80,7 +81,8 @@ def provider_request_id(response):
     return request_id
 
 
-def run(mode, approval, signature, writer_receipt=None, *, env=os.environ, http=None, now=handoff.utc_now):
+def run(mode, approval, signature, writer_receipt=None, *, env=os.environ, http=None,
+        now=handoff.utc_now, report_write_attempts=None):
     require(mode in {"reserve", "readback"}, "INVALID_RESERVATION_PROOF_MODE")
     plan = approve(approval, signature, now)
     http = http or azure.Http()
@@ -115,9 +117,39 @@ def run(mode, approval, signature, writer_receipt=None, *, env=os.environ, http=
         conditions = {
             "If-None-Match": "*", "x-ms-blob-type": "BlockBlob", "Content-Type": "application/json",
         }
+        client_ids = [str(uuid4()) for _ in range(2)]
+        responses = []
+        diagnostics = []
+        first_error = None
         with ThreadPoolExecutor(max_workers=2) as pool:
-            attempts = [pool.submit(request, "PUT", conditions, body) for _ in range(2)]
-            responses = [attempt.result() for attempt in attempts]
+            attempts = [pool.submit(request, "PUT", {**conditions, "x-ms-client-request-id": client_id}, body)
+                        for client_id in client_ids]
+            for client_id, attempt in zip(client_ids, attempts, strict=True):
+                try:
+                    response = attempt.result()
+                except (Refusal, OSError, ValueError, KeyError, TypeError) as error:
+                    if first_error is None:
+                        first_error = error
+                    diagnostics.append({"clientRequestId": client_id, "failureType": type(error).__name__})
+                    continue
+                responses.append(response)
+                error_code = azure._header(response, "x-ms-error-code")
+                request_id = azure._header(response, "x-ms-request-id")
+                diagnostics.append({
+                    "clientRequestId": client_id,
+                    "status": response.status,
+                    "errorCode": error_code if isinstance(error_code, str)
+                    and re.fullmatch(r"[A-Za-z0-9]{1,64}", error_code) else None,
+                    "requestId": request_id if isinstance(request_id, str) and GUID.fullmatch(request_id) else None,
+                })
+        if report_write_attempts is not None:
+            report_write_attempts({
+                "event": "reservation-write-diagnostics",
+                "proofId": plan["proofId"],
+                "attempts": diagnostics,
+            })
+        if first_error is not None:
+            raise first_error
         require_window(plan, now())
         created = [response for response in responses if response.status == 201]
         duplicates = [
@@ -147,6 +179,10 @@ def run(mode, approval, signature, writer_receipt=None, *, env=os.environ, http=
     return {**writer_receipt, "readRequestId": readback, "publishAuthorized": False}
 
 
+def write_attempts_to_stderr(diagnostics):
+    print(json.dumps(diagnostics, sort_keys=True), file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("reserve", "readback"))
@@ -157,7 +193,8 @@ def main():
     try:
         require((args.mode == "readback") == bool(args.writer_receipt), "RESERVATION_RECEIPT_ARGUMENT_MISMATCH")
         receipt = handoff.read_document(args.writer_receipt)[0] if args.writer_receipt else None
-        result = run(args.mode, read_small_file(args.approval), read_small_file(args.signature), receipt)
+        result = run(args.mode, read_small_file(args.approval), read_small_file(args.signature), receipt,
+                     report_write_attempts=write_attempts_to_stderr)
         print(json.dumps(result, sort_keys=True))
     except (Refusal, mailbox.MailboxError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         reason = str(exc) if isinstance(exc, Refusal) else type(exc).__name__
