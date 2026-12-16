@@ -57,7 +57,7 @@ jobs:
         run: python3 -B scripts/folio_maintenance_publisher.py
 
       - name: Resolve the independently verified source artifacts
-        if: inputs.mode == 'review-candidate'
+        if: inputs.mode == 'review-candidate' || inputs.mode == 'review-archived-owner-phase'
         id: candidate_source
         env:
           CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
@@ -66,7 +66,7 @@ jobs:
         run: python3 -B scripts/folio_maintenance_candidate.py source
 
       - name: Download the verified runtime
-        if: inputs.mode == 'review-candidate'
+        if: inputs.mode == 'review-candidate' || inputs.mode == 'review-archived-owner-phase'
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           artifact-ids: ${{ steps.candidate_source.outputs.runtime_id }}
@@ -75,7 +75,7 @@ jobs:
           run-id: ${{ inputs.candidate_source_run_id }}
 
       - name: Download the independent verification receipt
-        if: inputs.mode == 'review-candidate'
+        if: inputs.mode == 'review-candidate' || inputs.mode == 'review-archived-owner-phase'
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           artifact-ids: ${{ steps.candidate_source.outputs.receipt_id }}
@@ -104,20 +104,26 @@ jobs:
           retention-days: 3
 
       - name: Read owner phase evidence from this run
-        if: inputs.mode == 'review-owner-phase'
+        if: inputs.mode == 'review-owner-phase' || inputs.mode == 'review-archived-owner-phase'
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: folio-maintenance-owner-approval
           path: ${{ runner.temp }}/folio-maintenance-owner-approval
 
       - name: Verify the Folio owner signature and phase bindings
-        if: inputs.mode == 'review-owner-phase'
+        if: inputs.mode == 'review-owner-phase' || inputs.mode == 'review-archived-owner-phase'
         env:
           FOLIO_MAINTENANCE_MODE: ${{ inputs.mode }}
           FOLIO_OWNER_PHASE: ${{ inputs.phase }}
           CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
           CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: python3 -B scripts/folio_maintenance_owner_approval.py "$RUNNER_TEMP/folio-maintenance-owner-approval"
+        run: |
+          set -euo pipefail
+          evidence=("$RUNNER_TEMP/folio-maintenance-owner-approval")
+          if [[ "$FOLIO_MAINTENANCE_MODE" == review-archived-owner-phase ]]; then
+            evidence+=("$RUNNER_TEMP/folio-candidate-review")
+          fi
+          python3 -B scripts/folio_maintenance_owner_approval.py "${evidence[@]}"
 
   publish:
     if: ${{ false }}

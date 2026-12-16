@@ -14,6 +14,7 @@ from verify_folio_pilot_azure import APP, GROUP, OWNER_ID, SHA, Refusal, require
 
 CALLER_WORKFLOW = f"{CALLER_REPO}/.github/workflows/folio-maintenance-upload.yml@refs/heads/main"
 WORKFLOW = "Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-publisher.yml"
+ARCHIVED_OWNER_MODE = "review-archived-owner-phase"
 CLOSED_RECORDS = {
     HANDOFF_APPROVAL: {"schemaVersion": 1, "approval": None},
     PHASE_APPROVAL: {"schemaVersion": 1, "upload": None, "activation": None},
@@ -21,7 +22,8 @@ CLOSED_RECORDS = {
 }
 
 def review_source(env, mode="review"):
-    require(mode in {"review", "review-owner-phase", "review-candidate"}, "INVALID_MAINTENANCE_REVIEW_MODE")
+    require(mode in {"review", "review-owner-phase", "review-candidate", ARCHIVED_OWNER_MODE},
+            "INVALID_MAINTENANCE_REVIEW_MODE")
     expected_context = {
         "GITHUB_REPOSITORY": CALLER_REPO,
         "GITHUB_REPOSITORY_ID": CALLER_ID,

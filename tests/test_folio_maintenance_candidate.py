@@ -14,7 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import folio_maintenance_candidate as review
-from folio_maintenance_publisher import CLOSED_RECORDS
+from folio_maintenance_publisher import ARCHIVED_OWNER_MODE, CLOSED_RECORDS
 from folio_single_onedeploy import MARKER, sha256
 from test_folio_maintenance_publisher import CONTEXT
 from verify_folio_pilot_azure import Refusal
@@ -88,6 +88,8 @@ class CandidateReviewTests(unittest.TestCase):
     def test_later_protected_caller_selects_exact_candidate_artifacts(self):
         self.assertNotEqual(self.env["GITHUB_SHA"], CANDIDATE)
         self.assertEqual(review.review_candidate_source(self.env, self.github), {"runtime": "401", "receipt": "402"})
+        archived = dict(self.env, FOLIO_MAINTENANCE_MODE=ARCHIVED_OWNER_MODE)
+        self.assertEqual(review.review_candidate_source(archived, self.github), {"runtime": "401", "receipt": "402"})
 
     def test_unprotected_dispatch_is_refused_before_github_requests(self):
         def unexpected_request(*args, **kwargs):
