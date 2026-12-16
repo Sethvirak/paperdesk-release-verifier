@@ -1,5 +1,7 @@
 import base64
 import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -56,6 +58,28 @@ class EvidenceIntakeTests(unittest.TestCase):
             intake.unpack(encode({**files, "../unexpected": "e30="}))
         with self.assertRaisesRegex(intake.Refusal, "INVALID_FOLIO_EVIDENCE_FILE_SIZE"):
             intake.unpack(encode({**files, "handoff.json": base64.b64encode(b"X" * 8193).decode()}))
+
+    def test_two_submissions_stage_distinct_artifacts_for_the_same_target(self):
+        for has_reservation, kind in ((False, "owner"), (True, "reservation")):
+            names = intake.FILE_NAMES | (intake.TRANSFER_FILES if has_reservation else set())
+            bundle = base64.b64encode(json.dumps(dict.fromkeys(names, "e30=")).encode()).decode()
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                event = root / "event.json"
+                event.write_text(json.dumps({"inputs": {"owner_evidence_target_run": "20",
+                                                       "owner_evidence_bundle": bundle}}), encoding="utf-8")
+                env = {**self.context, "GITHUB_EVENT_PATH": str(event)}
+                directory = root / "evidence"
+                with patch.object(intake, "verify_owner_phase") as verify, \
+                     patch.object(intake.handoff, "read_document") as document, \
+                     patch.object(intake.handoff, "read_bound_receipt"):
+                    document.return_value = (dict.fromkeys(
+                        ("baselineReceiptSha256", "migrationReceiptSha256", "rollbackReceiptSha256",
+                         "writerReceiptSha256"), "d" * 64), "fixture")
+                    result = intake.stage(env, directory, root, lambda _: self.target)
+                verify.assert_called_once()
+                self.assertEqual(result, f"folio-{kind}-evidence-20")
+                self.assertEqual({path.name for path in directory.iterdir()}, names)
 
     def test_resolver_accepts_only_one_successful_pinned_submission(self):
         env = {**self.context, "FOLIO_MAINTENANCE_MODE": publisher.ARCHIVED_OWNER_MODE}

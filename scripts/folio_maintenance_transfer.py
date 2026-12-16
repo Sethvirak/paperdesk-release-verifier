@@ -107,8 +107,10 @@ def send_once(token, source, length):
 
 def publish(paths, env):
     context = publisher_context(env)
+    handoff.probe_audience(env.get(handoff.PROBE_AUDIENCE_ENV))
     require(paths.owner_evidence is not None and paths.verified_candidate is not None and paths.provider_scope is not None,
             "FOLIO_TRANSFER_NEEDS_SIGNED_AND_AZURE_EVIDENCE")
+    require(paths.preflight is not None, "FOLIO_TRANSFER_NEEDS_GITHUB_PREFLIGHT")
     receipt = verify_reservation(paths, context[4])
     require(receipt.get("azureExecutionsVerified") == {"writer": paths.writer_execution, "reader": paths.reader_execution},
             "FOLIO_TRANSFER_PROVIDER_EVIDENCE_MISSING")
@@ -136,7 +138,7 @@ def publish(paths, env):
         archive.seek(0)
         require_fresh()
         token = publisher_bearer(env, context)
-        handoff.require_maintenance_origins()
+        handoff.require_readback(env, record["deploymentId"])
         require_writer_site(token, context[2], record["deploymentId"])
         require_fresh()
         status = send_once(token, archive, length)
@@ -151,6 +153,7 @@ def main():
         parser.add_argument(name, type=Path)
     parser.add_argument("writer_execution")
     parser.add_argument("reader_execution")
+    parser.add_argument("--preflight", type=Path, required=True)
     try:
         print(json.dumps(publish(parser.parse_args(), os.environ), sort_keys=True))
     except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError, URLError, subprocess.SubprocessError) as error:

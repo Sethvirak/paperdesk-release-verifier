@@ -22,6 +22,7 @@ FILE_NAMES = {
     "baseline.json", "migration.json", "rollback.json", "writer.json",
 }
 TRANSFER_FILES = {"reservation-record.json", "created.json", "observed.json", "azure-executions.json"}
+ARTIFACT_PREFIX = {"owner": "folio-owner-evidence", "reservation": "folio-reservation-evidence"}
 MAX_BUNDLE = 60000
 WAIT_SECONDS = 480
 
@@ -81,11 +82,12 @@ def stage(env, directory, candidate_directory, github=github_json):
     for name in ("baseline", "migration", "rollback"):
         handoff.read_bound_receipt(directory / f"{name}.json", release[f"{name}ReceiptSha256"])
     handoff.read_bound_receipt(directory / "writer.json", phase["writerReceiptSha256"])
-    return f"folio-owner-evidence-{target}"
+    kind = "reservation" if TRANSFER_FILES <= files.keys() else "owner"
+    return f"{ARTIFACT_PREFIX[kind]}-{target}"
 
 
-def find_submission(env, github):
-    name = f"folio-owner-evidence-{env['GITHUB_RUN_ID']}"
+def find_submission(env, github, *, kind="owner"):
+    name = f"{ARTIFACT_PREFIX[kind]}-{env['GITHUB_RUN_ID']}"
     pages = github(f"repos/{CALLER_REPO}/actions/artifacts?name={name}&per_page=100", pages=True)
     candidates = [artifact for page in pages for artifact in page["artifacts"]
                   if artifact["name"] == name and artifact["expired"] is False]
@@ -103,11 +105,11 @@ def find_submission(env, github):
     return producer_id, artifact_id
 
 
-def wait_for_submission(env, github=github_json, *, clock=time.monotonic, pause=time.sleep):
+def wait_for_submission(env, github=github_json, *, kind="owner", clock=time.monotonic, pause=time.sleep):
     review_source(env, ARCHIVED_OWNER_MODE)
     deadline = clock() + WAIT_SECONDS
     while clock() < deadline:
-        result = find_submission(env, github)
+        result = find_submission(env, github, kind=kind)
         if result is not None:
             return result
         pause(10)
@@ -116,8 +118,9 @@ def wait_for_submission(env, github=github_json, *, clock=time.monotonic, pause=
 
 def main():
     try:
-        if sys.argv[1:] == ["await"]:
-            producer, artifact = wait_for_submission(os.environ)
+        if sys.argv[1:] in (["await"], ["await-reservation"]):
+            kind = "reservation" if sys.argv[1] == "await-reservation" else "owner"
+            producer, artifact = wait_for_submission(os.environ, kind=kind)
             values = {"producer_run_id": producer, "artifact_id": artifact}
         else:
             require(len(sys.argv) == 3, "EXPECTED_FOLIO_EVIDENCE_DIRECTORIES")

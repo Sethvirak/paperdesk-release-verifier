@@ -60,7 +60,7 @@ def read_execution(azure, group, environment, role, scope, name, level):
     return name, job, mode, start, end
 
 
-def check_provider_receipts(env, scopes, names, observations, record_digest, azure=az_json):
+def check_provider_receipts(env, scopes, names, observations, record_digest, azure=az_json, *, preflight_sha256=None):
     for field in (scopes, names, observations):
         require(isinstance(field, dict) and field.keys() == JOBS.keys(), "INVALID_FOLIO_RESERVATION_PROVIDER_INPUT")
     for scope in scopes.values():
@@ -96,8 +96,9 @@ def check_provider_receipts(env, scopes, names, observations, record_digest, azu
         raw = entries[0]["Log"].encode("utf-8")
         require(len(raw) <= handoff.RECEIPT_LIMIT, "FOLIO_AZURE_RESERVATION_LOG_TOO_LARGE")
         event = handoff.strict_json(raw)
-        require(event == {"event": mode, "receipt": {"observation": expected, "recordSha256": record_digest,
-                                                      "publishAuthorized": False}},
-                "FOLIO_AZURE_RESERVATION_RECEIPT_MISMATCH")
+        expected_receipt = {"observation": expected, "recordSha256": record_digest, "publishAuthorized": False}
+        if role == "writer" and preflight_sha256 is not None:
+            expected_receipt["preflightSha256"] = preflight_sha256
+        require(event == {"event": mode, "receipt": expected_receipt}, "FOLIO_AZURE_RESERVATION_RECEIPT_MISMATCH")
         verified[role] = name
     return verified

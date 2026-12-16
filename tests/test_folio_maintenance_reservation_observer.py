@@ -63,13 +63,27 @@ class ReservationProviderTests(unittest.TestCase):
         self.assertIn(self.scopes[role]["image"], query)
         return self.results[role]
 
-    def check(self):
+    def check(self, preflight_sha256=None):
         with patch.object(observer, "azure_coordinates", return_value=("fixture", "fixture", self.sub)):
-            return observer.check_provider_receipts({}, self.scopes, self.names, self.observations, self.digest, self.azure)
+            return observer.check_provider_receipts(
+                {}, self.scopes, self.names, self.observations, self.digest, self.azure,
+                preflight_sha256=preflight_sha256,
+            )
 
     def test_genuine_provider_sources_match_both_records(self):
         self.assertEqual(self.check(), self.names)
         self.assertEqual(self.log_queries, 2)
+
+    def test_writer_log_must_bind_the_exact_preflight(self):
+        recorded = "b" * 64
+        with self.assertRaisesRegex(Refusal, "FOLIO_AZURE_RESERVATION_RECEIPT_MISMATCH"):
+            self.check(recorded)
+        event = json.loads(self.results["writer"][0]["Log"])
+        event["receipt"]["preflightSha256"] = recorded
+        self.results["writer"] = [{"Log": json.dumps(event)}]
+        self.assertEqual(self.check(recorded), self.names)
+        with self.assertRaisesRegex(Refusal, "FOLIO_AZURE_RESERVATION_RECEIPT_MISMATCH"):
+            self.check("c" * 64)
 
     def test_test_mode_or_mutable_execution_image_is_not_a_production_source(self):
         writer = self.executions[self.names["writer"]]["properties"]["template"]["containers"][0]

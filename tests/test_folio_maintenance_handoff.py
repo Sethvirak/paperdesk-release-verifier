@@ -249,6 +249,63 @@ class ReadbackTests(unittest.TestCase):
                     self.assertEqual(request.get_method(), "GET")
                     self.assertEqual(request.full_url, url)
 
+    def test_restricted_policy_binds_the_exact_site_audience_and_allowed_identities(self):
+        tenant = "55555555-0000-0000-0000-000000000001"
+        app = "55555555-0000-0000-0000-000000000002"
+        principals = ["55555555-0000-0000-0000-000000000003", "55555555-0000-0000-0000-000000000004"]
+        env = {gate.PROBE_AUDIENCE_ENV: f"api://{app}", gate.PROBE_PRINCIPALS_ENV: ",".join(principals)}
+        policy = {"allowedPrincipals": {"identities": principals}}
+        config = {"id": SITE + "/config/authsettingsV2", "properties": {
+            "platform": {"enabled": True},
+            "globalValidation": {"requireAuthentication": True, "unauthenticatedClientAction": "Return401"},
+            "httpSettings": {"requireHttps": True},
+            "identityProviders": {"azureActiveDirectory": {
+                "enabled": True, "registration": {"clientId": app,
+                                                   "openIdIssuer": f"https://login.microsoftonline.com/{tenant}/v2.0"},
+                "validation": {"allowedAudiences": [app], "defaultAuthorizationPolicy": policy},
+            }},
+        }}
+        with patch.object(gate, "azure_coordinates", return_value=(None, tenant, None)), \
+             patch.object(gate, "az_json", return_value=config):
+            gate.require_restricted_auth(SITE, env)
+            for values in (principals[:1], [*principals, app]):
+                policy["allowedPrincipals"]["identities"] = values
+                with self.assertRaisesRegex(gate.Refusal, "FOLIO_MAINTENANCE_AUTH_POLICY_MISMATCH"):
+                    gate.require_restricted_auth(SITE, env)
+
+    def test_restricted_probes_keep_the_bearer_off_anonymous_requests(self):
+        with patch.object(gate, "open_probe") as open_probe, patch.object(gate, "maintenance_probe") as marker:
+            open_probe.return_value.__enter__.return_value.code = 401
+            gate.require_maintenance_origins("head.body.signature")
+        self.assertEqual([call.args for call in open_probe.call_args_list],
+                         [(host, path) for host in gate.HOSTS for path in ("/", *gate.PROBE_PATHS)])
+        self.assertEqual([call.args[0:2] for call in marker.call_args_list],
+                         [(host, path) for host in gate.HOSTS for path in gate.PROBE_PATHS])
+        self.assertTrue(all(call.args[-1] == "head.body.signature" for call in marker.call_args_list))
+
+    def test_any_unrestricted_origin_stops_before_its_authorized_requests(self):
+        with patch.object(gate, "open_probe") as open_probe, patch.object(gate, "maintenance_probe") as marker:
+            statuses = iter([401] * 4 + [200])
+            context = open_probe.return_value
+            context.__enter__.side_effect = lambda: Mock(code=next(statuses))
+            with self.assertRaisesRegex(gate.Refusal, "FOLIO_MAINTENANCE_ORIGIN_NOT_RESTRICTED"):
+                gate.require_maintenance_origins("head.body.signature")
+        self.assertEqual([call.args[0] for call in marker.call_args_list], [gate.HOSTS[0]] * 3)
+
+    def test_bearer_is_limited_to_pinned_health_targets_and_redirects_fail(self):
+        with patch.object(gate, "build_opener") as opener:
+            for host, path in (("unapproved.invalid", gate.PROBE_PATHS[0]), (gate.DEFAULT_HOST, "/")):
+                with self.assertRaisesRegex(gate.Refusal, "UNEXPECTED_MAINTENANCE_PROBE_TARGET"):
+                    gate.open_probe(host, path, "head.body.signature")
+            opener.assert_not_called()
+            response = HTTPError("https://fixture.invalid", 302, "fixture", Message(), io.BytesIO())
+            opener.return_value.open.side_effect = response
+            with self.assertRaisesRegex(gate.Refusal, "UNEXPECTED_MAINTENANCE_HTTP_STATUS"):
+                gate.maintenance_probe(gate.DEFAULT_HOST, gate.PROBE_PATHS[0], 200, {}, "head.body.signature")
+            request = opener.return_value.open.call_args.args[0]
+            self.assertEqual(request.get_header("Authorization"), "Bearer head.body.signature")
+            self.assertIsInstance(opener.call_args.args[1], gate.NoRedirect)
+
     def test_transport_failure_never_counts_as_maintenance(self):
         with patch.object(gate, "build_opener", return_value=Mock(open=Mock(side_effect=URLError("fixture")))):
             with self.assertRaises(URLError):
