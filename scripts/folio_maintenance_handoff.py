@@ -183,15 +183,19 @@ def read_startup(site):
     return properties["appCommandLine"]
 
 
-def require_readback(env, deployment):
-    site = verify_site(env)
-    require(active_deployment(site) == deployment, "MAINTENANCE_DEPLOYMENT_CHANGED")
-    require(read_startup(site) == STARTUP, "MAINTENANCE_STARTUP_COMMAND_MISMATCH")
+def require_maintenance_origins():
     held = {"ok": False, "code": "SCHEMA_CUTOVER_MAINTENANCE"}
     for host in HOSTS:
         maintenance_probe(host, "/api/health/live", 200, {"ok": True, "mode": "schema-cutover-maintenance"})
         maintenance_probe(host, "/api/health/ready", 503, held)
         maintenance_probe(host, "/api/runtime-release-sha", 503, held)
+
+
+def require_readback(env, deployment):
+    site = verify_site(env)
+    require(active_deployment(site) == deployment, "MAINTENANCE_DEPLOYMENT_CHANGED")
+    require(read_startup(site) == STARTUP, "MAINTENANCE_STARTUP_COMMAND_MISMATCH")
+    require_maintenance_origins()
     require(read_startup(site) == STARTUP, "MAINTENANCE_STARTUP_COMMAND_MISMATCH")
     require(active_deployment(site) == deployment, "MAINTENANCE_DEPLOYMENT_CHANGED")
 

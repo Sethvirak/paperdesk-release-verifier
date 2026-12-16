@@ -7,11 +7,11 @@ import unittest
 from unittest.mock import patch
 
 from test_folio_reservation_proof import ENV, PROOF_ID, READER, TENANT, WRITER, StorageFixture, current_time
-from provider import folio_production_readback as reader
+from provider import folio_production_reservation as reader
 from scripts.private_release_mailbox import Response
 
 
-class ProductionReaderTests(unittest.TestCase):
+class ProductionReservationTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -106,3 +106,63 @@ class ProductionReaderTests(unittest.TestCase):
                 with self.assertRaisesRegex(reader.proof.Refusal, reason):
                     reader.readback(*approval, self.body, self.created, ENV, now=current_time, http=self.transport)
         self.assertEqual(self.requests, ["GET", "GET", "GET"])
+
+    def writer_inputs(self, **overrides):
+        evidence = {
+            "operation": "check-upload",
+            "phasePlanSha256": self.record["phasePlanSha256"],
+            "handoffPlanSha256": self.record["handoffPlanSha256"],
+            "activeDeploymentId": self.record["deploymentId"],
+            "reservationPath": self.path,
+            "candidateSha": self.record["candidateSha"],
+            "preparedZipSha256": self.record["candidateZipSha256"],
+            "expectedTransfer": {"type": "zip", "clean": False, "restart": False},
+            "checkedAt": "2026-01-01T12:04:00Z",
+        }
+        preflight = json.dumps({**evidence, **overrides}).encode()
+        self.approved.update(phase=reader.WRITE_PHASE, preflightSha256=hashlib.sha256(preflight).hexdigest())
+        self.token_fixture.principal = WRITER
+        self.response_status = 201
+        return (*self.sign(reader.WRITE_PHASE), self.body, preflight, ENV)
+
+    def write_transport(self, method, url, headers, body=None):
+        if url.startswith(ENV["IDENTITY_ENDPOINT"] + "?"):
+            return self.token_fixture(method, url, headers, body)
+        self.requests.append(method)
+        self.assertEqual(method, "PUT")
+        self.assertEqual(url, f"https://fictionalcontrol.blob.core.windows.net/{reader.proof.CONTAINER}/{self.path}")
+        self.assertEqual(body, self.body)
+        self.assertTrue(all(headers[key] == value for key, value in reader.RESERVATION_HEADERS.items()))
+        return Response(self.response_status, url, b"", {"ETag": '"0x1A"', "x-ms-request-id": self.response_id})
+
+    def test_production_create_requires_hold_and_performs_only_one_put(self):
+        inputs = self.writer_inputs()
+        with patch.object(reader.handoff, "require_maintenance_origins") as hold:
+            result = reader.reserve(*inputs, now=current_time, http=self.write_transport)
+        hold.assert_called_once_with()
+        self.assertEqual(self.requests, ["PUT"])
+        self.assertEqual(result["observation"]["principalId"], WRITER)
+        self.assertEqual(result["observation"]["status"], 201)
+        self.assertFalse(result["publishAuthorized"])
+
+    def test_stale_or_wrong_signed_preflight_never_reaches_azure(self):
+        with patch.object(reader.handoff, "require_maintenance_origins") as hold:
+            for overrides, reason in (
+                ({"checkedAt": "2026-01-01T12:01:59Z"}, "PRODUCTION_RESERVATION_PREFLIGHT_EXPIRED"),
+                ({"activeDeploymentId": TENANT}, "PRODUCTION_RESERVATION_PREFLIGHT_MISMATCH"),
+            ):
+                with self.subTest(overrides=overrides), self.assertRaisesRegex(reader.proof.Refusal, reason):
+                    reader.reserve(*self.writer_inputs(**overrides), now=current_time, http=self.write_transport)
+        hold.assert_not_called()
+        self.assertEqual(self.token_fixture.token_calls, 0)
+
+    def test_unconfirmed_production_create_is_never_retried(self):
+        inputs = self.writer_inputs()
+        with patch.object(reader.handoff, "require_maintenance_origins"):
+            for status in (403, 409, 412, 500):
+                self.response_status = status
+                with self.subTest(status=status), self.assertRaisesRegex(
+                    reader.proof.Refusal, "PRODUCTION_RESERVATION_CREATE_UNCONFIRMED",
+                ):
+                    reader.reserve(*inputs, now=current_time, http=self.write_transport)
+        self.assertEqual(self.requests, ["PUT", "PUT", "PUT", "PUT"])
