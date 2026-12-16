@@ -20,6 +20,7 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
             "CONTROL_WORKFLOW_REF": f"{transfer.TRANSFER_WORKFLOW}@{CONTEXT['CONTROL_WORKFLOW_SHA']}",
             "FOLIO_MAINTENANCE_MODE": transfer.ARCHIVED_OWNER_MODE,
             "FOLIO_ACTIVE_PUBLISHER_SHA": CONTEXT["CONTROL_WORKFLOW_SHA"],
+            transfer.handoff.PROBE_AUDIENCE_ENV: "api://44444444-4444-4444-8444-444444444444",
             "FOLIO_PILOT_READER_CLIENT_ID": "11111111-1111-4111-8111-111111111111",
             "FOLIO_MAINTENANCE_PUBLISHER_CLIENT_ID": "22222222-2222-4222-8222-222222222222",
             "FOLIO_PILOT_AZURE_TENANT_ID": "33333333-3333-4333-8333-333333333333",
@@ -34,6 +35,7 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
             ({**self.env, "GITHUB_RUN_ATTEMPT": "2"}, "MAINTENANCE_PUBLISHER_INVALID_REVIEW_CONTEXT"),
             ({**self.env, "CONTROL_WORKFLOW_REF": CONTEXT["CONTROL_WORKFLOW_REF"]},
              "UNEXPECTED_FOLIO_TRANSFER_WORKFLOW"),
+            ({**self.env, transfer.handoff.PROBE_AUDIENCE_ENV: ""}, "INVALID_FOLIO_MAINTENANCE_PROBE_AUDIENCE"),
         ):
             with self.subTest(reason=reason), patch.object(transfer, "verify_reservation") as reservation:
                 with self.assertRaisesRegex(Refusal, reason):
@@ -42,13 +44,35 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
 
     def test_no_token_exchange_without_independent_execution_evidence(self):
         paths = SimpleNamespace(owner_evidence="evidence", verified_candidate="candidate", provider_scope="scope",
-                                writer_execution="writer", reader_execution="reader")
+                                writer_execution="writer", reader_execution="reader", preflight="preflight")
         with patch.object(transfer, "verify_reservation", return_value={"publishAuthorized": False}), \
              patch.object(transfer, "publisher_bearer") as bearer, patch.object(transfer, "send_once") as send:
             with self.assertRaisesRegex(Refusal, "FOLIO_TRANSFER_PROVIDER_EVIDENCE_MISSING"):
                 transfer.publish(paths, self.env)
             bearer.assert_not_called()
             send.assert_not_called()
+
+    def test_preflight_is_required_before_azure_reservation_checks(self):
+        paths = SimpleNamespace(owner_evidence="evidence", verified_candidate="candidate", provider_scope="scope",
+                                preflight=None)
+        with patch.object(transfer, "verify_reservation") as reservation:
+            with self.assertRaisesRegex(Refusal, "FOLIO_TRANSFER_NEEDS_GITHUB_PREFLIGHT"):
+                transfer.publish(paths, self.env)
+        reservation.assert_not_called()
+
+    def test_workflow_requires_a_separate_observer_preflight_before_publish(self):
+        source = (Path(transfer.__file__).resolve().parents[1] / ".github/workflows/folio-maintenance-transfer.yml")
+        _, preflight = source.read_text(encoding="utf-8").split("\n  preflight:\n")
+        preflight, publish = preflight.split("\n  publish:\n")
+        self.assertIn("environment: paperdesk-folio-maintenance-preflight\n", preflight)
+        self.assertIn("folio_maintenance_publish.py prepare-reservation", preflight)
+        self.assertNotIn("await-reservation", preflight)
+        self.assertNotIn("FOLIO_MAINTENANCE_PUBLISHER_CLIENT_ID", preflight)
+        self.assertIn("environment: paperdesk-folio-maintenance-publish\n", publish)
+        self.assertIn("needs: [review, preflight]", publish)
+        self.assertIn("artifact-ids: " + "$" + "{{ needs.preflight.outputs.artifact_id }}", publish)
+        self.assertLess(publish.index("await-reservation"), publish.index("*observer_login"))
+        self.assertLess(publish.index("cmp -s"), publish.index("folio_maintenance_transfer.py"))
 
     def test_one_post_to_exact_kudu_host_for_each_transport_attempt(self):
         for status in (202, 403, 503):
@@ -91,7 +115,7 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             paths = SimpleNamespace(owner_evidence=root, verified_candidate=root, provider_scope=root / "scope",
-                                    writer_execution="writer", reader_execution="reader")
+                                    writer_execution="writer", reader_execution="reader", preflight=root / "preflight")
             for name, contents in {"plan": phase, "handoff": release, "writer": held, "migration": migration,
                                    "record": record, "candidate_zip": package}.items():
                 path = root / ("verified.zip" if name == "candidate_zip" else f"{name}.json")
@@ -108,7 +132,7 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
 
             with patch.object(transfer, "verify_reservation", return_value=receipt), \
                  patch.object(transfer.handoff, "utc_now", return_value=NOW), \
-                 patch.object(transfer.handoff, "require_maintenance_origins"), \
+                 patch.object(transfer.handoff, "require_readback") as hold, \
                  patch.object(transfer, "require_writer_site") as site, \
                  patch.object(transfer, "publisher_bearer", return_value="fixture-token") as bearer, \
                  patch.object(transfer, "send_once", side_effect=submitted) as send:
@@ -116,5 +140,6 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
             self.assertEqual(result["status"], "FOLIO_TRANSFER_SUBMITTED_AWAITING_INDEPENDENT_READBACK")
             self.assertEqual(result["candidateSha"], TARGET)
             bearer.assert_called_once()
+            hold.assert_called_once_with(self.env, DEPLOYMENT)
             site.assert_called_once_with("fixture-token", self.env["FOLIO_PILOT_AZURE_SUBSCRIPTION_ID"], DEPLOYMENT)
             send.assert_called_once()

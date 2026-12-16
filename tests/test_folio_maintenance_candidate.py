@@ -36,7 +36,7 @@ class CandidateWorkflowTests(unittest.TestCase):
             workflow = (root / ".github/workflows" / name).read_text(encoding="utf-8")
             job_header, _, steps = workflow.partition("    steps:\n")
             self.assertNotIn("job.workflow_", job_header)
-            step_blocks.extend(re.split(r"(?m)^      - name: ", steps))
+            step_blocks.extend(re.split(r"(?m)^      - ", steps))
         for command, expected_count in (("source", 1), ("package", 2)):
             with self.subTest(command=command):
                 invocation = f"python3 -B scripts/folio_maintenance_candidate.py {command}"

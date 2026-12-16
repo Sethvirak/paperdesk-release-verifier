@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -5,10 +6,14 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from test_folio_reservation_proof import ENV, PROOF_ID, READER, TENANT, WRITER, StorageFixture, current_time
 from provider import folio_production_reservation as reader
 from scripts.private_release_mailbox import Response
+
+
+AUDIENCE = "api://77777777-0000-4000-8000-000000000001"
 
 
 class ProductionReservationTests(unittest.TestCase):
@@ -118,6 +123,7 @@ class ProductionReservationTests(unittest.TestCase):
             "preparedZipSha256": self.record["candidateZipSha256"],
             "expectedTransfer": {"type": "zip", "clean": False, "restart": False},
             "checkedAt": "2026-01-01T12:04:00Z",
+            "maintenanceProbeAudience": AUDIENCE,
         }
         preflight = json.dumps({**evidence, **overrides}).encode()
         self.approved.update(phase=reader.WRITE_PHASE, preflightSha256=hashlib.sha256(preflight).hexdigest())
@@ -127,6 +133,16 @@ class ProductionReservationTests(unittest.TestCase):
 
     def write_transport(self, method, url, headers, body=None):
         if url.startswith(ENV["IDENTITY_ENDPOINT"] + "?"):
+            resource = parse_qs(urlsplit(url).query)["resource"]
+            if resource == [AUDIENCE]:
+                claims = {
+                    "aud": AUDIENCE[6:], "tid": TENANT, "oid": self.token_fixture.principal,
+                    "ver": "2.0", "iss": f"https://login.microsoftonline.com/{TENANT}/v2.0",
+                    "idtyp": "app", "exp": int(current_time().timestamp()) + 3600,
+                }
+                payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+                return Response(200, url, json.dumps({"access_token": f"header.{payload}.signature"}).encode(), {})
+            self.assertEqual(resource, [reader.proof.azure.STORAGE])
             return self.token_fixture(method, url, headers, body)
         self.requests.append(method)
         self.assertEqual(method, "PUT")
@@ -139,10 +155,12 @@ class ProductionReservationTests(unittest.TestCase):
         inputs = self.writer_inputs()
         with patch.object(reader.handoff, "require_maintenance_origins") as hold:
             result = reader.reserve(*inputs, now=current_time, http=self.write_transport)
-        hold.assert_called_once_with()
+        hold.assert_called_once()
+        self.assertRegex(hold.call_args.args[0], r"^header\.[A-Za-z0-9_-]+\.signature$")
         self.assertEqual(self.requests, ["PUT"])
         self.assertEqual(result["observation"]["principalId"], WRITER)
         self.assertEqual(result["observation"]["status"], 201)
+        self.assertEqual(result["preflightSha256"], hashlib.sha256(inputs[3]).hexdigest())
         self.assertFalse(result["publishAuthorized"])
 
     def test_stale_or_wrong_signed_preflight_never_reaches_azure(self):
@@ -150,11 +168,22 @@ class ProductionReservationTests(unittest.TestCase):
             for overrides, reason in (
                 ({"checkedAt": "2026-01-01T12:01:59Z"}, "PRODUCTION_RESERVATION_PREFLIGHT_EXPIRED"),
                 ({"activeDeploymentId": TENANT}, "PRODUCTION_RESERVATION_PREFLIGHT_MISMATCH"),
+                ({"maintenanceProbeAudience": "https://storage.azure.com/"}, "INVALID_FOLIO_MAINTENANCE_PROBE_AUDIENCE"),
             ):
                 with self.subTest(overrides=overrides), self.assertRaisesRegex(reader.proof.Refusal, reason):
                     reader.reserve(*self.writer_inputs(**overrides), now=current_time, http=self.write_transport)
         hold.assert_not_called()
         self.assertEqual(self.token_fixture.token_calls, 0)
+
+    def test_wrong_probe_identity_stops_before_the_storage_token(self):
+        inputs = self.writer_inputs()
+        self.token_fixture.principal = READER
+        with patch.object(reader.handoff, "require_maintenance_origins") as hold:
+            with self.assertRaisesRegex(reader.proof.Refusal, "FOLIO_MAINTENANCE_PROBE_IDENTITY_MISMATCH"):
+                reader.reserve(*inputs, now=current_time, http=self.write_transport)
+        hold.assert_not_called()
+        self.assertEqual(self.token_fixture.token_calls, 0)
+        self.assertEqual(self.requests, [])
 
     def test_unconfirmed_production_create_is_never_retried(self):
         inputs = self.writer_inputs()

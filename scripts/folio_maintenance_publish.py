@@ -98,6 +98,11 @@ def reservation_record(upload, handoff_plan, env):
 
 
 def checked_reservation(paths, env):
+    _, record, plan = reservation_preflight(paths, env)
+    return record, plan
+
+
+def reservation_preflight(paths, env):
     upload = verify_phase("check-upload", paths, env)
     handoff_plan, _ = handoff.read_document(paths.handoff)
     require(handoff.handoff_digest(handoff_plan) == upload["handoffPlanSha256"], "PHASE_HANDOFF_MISMATCH")
@@ -105,7 +110,7 @@ def checked_reservation(paths, env):
     require(phase_digest("upload", plan) == upload["phasePlanSha256"], "RESERVATION_PHASE_CHANGED")
     record = reservation_record(upload, handoff_plan, env)
     require_window(plan, handoff.utc_now())
-    return record, plan
+    return upload, record, plan
 
 
 def reservation_bytes(record):
@@ -144,8 +149,26 @@ def verify_reservation(paths, env):
         handoff.exact_document(scopes, {"schemaVersion", "writer", "reader"}, "INVALID_FOLIO_RESERVATION_PROVIDER_SCOPE")
         executors = {"writer": paths.writer_execution, "reader": paths.reader_execution}
         observations = {"writer": created, "reader": observed}
+        preflight_path = getattr(paths, "preflight", None)
+        preflight_digest = None
+        if preflight_path is not None:
+            preflight, preflight_digest = handoff.read_document(preflight_path)
+            require(preflight.get("operation") == "check-upload"
+                    and preflight.get("phasePlanSha256") == record["phasePlanSha256"]
+                    and preflight.get("handoffPlanSha256") == record["handoffPlanSha256"]
+                    and preflight.get("activeDeploymentId") == record["deploymentId"]
+                    and preflight.get("reservationPath") == record["path"]
+                    and preflight.get("candidateSha") == record["candidateSha"]
+                    and preflight.get("preparedZipSha256") == record["candidateZipSha256"]
+                    and preflight.get("maintenanceProbeAudience") == env.get(handoff.PROBE_AUDIENCE_ENV),
+                    "FOLIO_RESERVATION_PREFLIGHT_MISMATCH")
+            preflight_at = approval_time(preflight["checkedAt"])
+            written_at = approval_time(created["observedAt"])
+            require(approval_time(plan["notBefore"]) <= preflight_at <= written_at
+                    and written_at - preflight_at <= WRITER_MAX_AGE, "FOLIO_RESERVATION_PREFLIGHT_EXPIRED")
         receipt["azureExecutionsVerified"] = check_provider_receipts(
             env, {role: scopes[role] for role in executors}, executors, observations, read_digest,
+            preflight_sha256=preflight_digest,
         )
         handoff.require_readback(env, record["deploymentId"])
         now = handoff.utc_now()
@@ -241,6 +264,7 @@ def verify_signed_upload(paths, env):
     require_live_evidence(handoff.utc_now())
     handoff.require_bound_package(paths.candidate_zip, handoff_plan["preparedZipSha256"])
     handoff.require_bound_package(paths.rollback_zip, handoff_plan["rollbackZipSha256"])
+    audience = handoff.probe_audience(env.get(handoff.PROBE_AUDIENCE_ENV))
     handoff.require_readback(env, deployment)
     observed_at = handoff.utc_now()
     require_live_evidence(observed_at)
@@ -249,6 +273,7 @@ def verify_signed_upload(paths, env):
         "phasePlanSha256": digest,
         "handoffPlanSha256": plan["handoffPlanSha256"],
         "ownerApprovalSha256": signed["ownerApprovalSha256"],
+        "maintenanceProbeAudience": audience,
         "activeDeploymentId": deployment,
         "candidateSha": release["candidateSha"],
         "preparedZipSha256": handoff_plan["preparedZipSha256"],
@@ -331,6 +356,7 @@ def main():
     for operation, extra in {
         "check-upload": ("baseline", "rollback", "candidate_zip", "rollback_zip"),
         "reservation-intent": ("baseline", "rollback", "candidate_zip", "rollback_zip"),
+        "prepare-reservation": ("baseline", "rollback", "candidate_zip", "rollback_zip", "output"),
         "check-reservation": ("baseline", "rollback", "candidate_zip", "rollback_zip", "created", "observed", "record"),
         "check-activation": ("upload_plan", "installed"),
         "verify-start": ("upload_plan", "installed"),
@@ -338,13 +364,14 @@ def main():
         command = commands.add_parser(operation)
         for field in ("plan", "handoff", "migration", "writer", *extra):
             command.add_argument(field, type=Path)
-        if operation in {"check-upload", "reservation-intent", "check-reservation"}:
+        if operation in {"check-upload", "reservation-intent", "prepare-reservation", "check-reservation"}:
             command.add_argument("--owner-evidence", type=Path)
             command.add_argument("--verified-candidate", type=Path)
         if operation == "check-reservation":
             command.add_argument("--provider-scope", type=Path)
             command.add_argument("--writer-execution")
             command.add_argument("--reader-execution")
+            command.add_argument("--preflight", type=Path)
     args = parser.parse_args()
     require(bool(getattr(args, "owner_evidence", None)) == bool(getattr(args, "verified_candidate", None)),
             "EXPECTED_OWNER_AND_CANDIDATE_EVIDENCE")
@@ -356,6 +383,12 @@ def main():
     elif args.operation == "reservation-intent":
         record, _ = checked_reservation(args, dict(os.environ))
         sys.stdout.buffer.write(reservation_bytes(record))
+    elif args.operation == "prepare-reservation":
+        require(args.owner_evidence is not None, "FOLIO_RESERVATION_PREFLIGHT_REQUIRES_SIGNED_APPROVAL")
+        receipt, record, _ = reservation_preflight(args, dict(os.environ))
+        args.output.mkdir()
+        (args.output / "preflight.json").write_bytes(reservation_bytes(receipt))
+        (args.output / "reservation-record.json").write_bytes(reservation_bytes(record))
     elif args.operation == "check-reservation":
         print(json.dumps(verify_reservation(args, dict(os.environ)), sort_keys=True))
     else:

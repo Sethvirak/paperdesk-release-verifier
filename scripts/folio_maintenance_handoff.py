@@ -1,10 +1,12 @@
 """Read-only admission checks for an independently approved Folio maintenance handoff."""
 
 import argparse
+import base64
 import hashlib
 import hmac
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -15,11 +17,16 @@ from urllib.request import ProxyHandler, Request, build_opener
 from folio_single_onedeploy import (
     DIGEST, MAX_PACKAGE, active_deployment, approval_digest, approval_time, sha256, verify_site,
 )
-from verify_folio_pilot_azure import DEFAULT_HOST, PUBLIC_HOST, NoRedirect, Refusal, az_json, require
+from verify_folio_pilot_azure import (
+    DEFAULT_HOST, GUID, PUBLIC_HOST, NoRedirect, Refusal, az_json, azure_coordinates, require,
+)
 
 APPROVAL = Path(__file__).resolve().parents[1] / ".github" / "folio-maintenance-handoff-approval.json"
 STARTUP = "node server/schema-cutover-maintenance-server.js"
 HOSTS = (DEFAULT_HOST, PUBLIC_HOST)
+PROBE_AUDIENCE_ENV = "FOLIO_MAINTENANCE_PROBE_AUDIENCE"
+PROBE_PRINCIPALS_ENV = "FOLIO_MAINTENANCE_PROBE_PRINCIPALS"
+PROBE_PATHS = ("/api/health/live", "/api/health/ready", "/api/runtime-release-sha")
 PLAN_KEYS = {
     "schemaVersion", "releasePlan", "preparedZipSha256", "migrationPlanSha256",
     "beforeSchemaContractSha256", "afterSchemaContractSha256", "rollbackZipSha256",
@@ -145,16 +152,91 @@ def require_receipts(plan, baseline, migration, rollback, now):
     require(now - committed <= MIGRATION_EVIDENCE_MAX_AGE, "MIGRATION_RECEIPT_EXPIRED")
 
 
-def maintenance_probe(host, path, status, expected):
-    require(host in HOSTS and path in {"/api/health/live", "/api/health/ready", "/api/runtime-release-sha"},
+def probe_audience(value):
+    require(isinstance(value, str) and value.startswith("api://") and GUID.fullmatch(value[6:]),
+            "INVALID_FOLIO_MAINTENANCE_PROBE_AUDIENCE")
+    return value
+
+
+def require_probe_token(token):
+    require(isinstance(token, str) and len(token) <= 16384
+            and re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2}", token),
+            "INVALID_FOLIO_MAINTENANCE_PROBE_TOKEN")
+
+
+def validate_probe_token(token, audience, tenant, now, *, client=None, principal=None):
+    require_probe_token(token)
+    _, payload, _ = token.split(".")
+    claims = strict_json(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    require(isinstance(claims, dict) and claims.get("ver") == "2.0" and claims.get("aud") == audience[6:]
+            and claims.get("iss") == f"https://login.microsoftonline.com/{tenant}/v2.0"
+            and claims.get("tid") == tenant and claims.get("idtyp") == "app"
+            and (client is None or claims.get("azp") == client)
+            and (principal is None or claims.get("oid") == principal)
+            and type(claims.get("exp")) is int and claims["exp"] > now.timestamp() + 60,
+            "FOLIO_MAINTENANCE_PROBE_IDENTITY_MISMATCH")
+    return token
+
+
+def observer_probe_token(env):
+    client, tenant, subscription = azure_coordinates(env)
+    audience = probe_audience(env.get(PROBE_AUDIENCE_ENV))
+    result = az_json("account", "get-access-token", "--resource", audience, "--subscription", subscription)
+    return validate_probe_token(result.get("accessToken"), audience, tenant, utc_now(), client=client)
+
+
+def require_restricted_auth(site, env):
+    audience = probe_audience(env.get(PROBE_AUDIENCE_ENV))
+    principals = env.get(PROBE_PRINCIPALS_ENV, "").split(",")
+    require(len(set(principals)) == 2 and len(principals) == 2
+            and all(GUID.fullmatch(principal) for principal in principals),
+            "INVALID_FOLIO_MAINTENANCE_PROBE_PRINCIPALS")
+    _, tenant, _ = azure_coordinates(env)
+    config = az_json(
+        "rest", "--method", "get", "--url",
+        f"https://management.azure.com{site}/config/authsettingsV2?api-version=2025-05-01",
+    )
+    require(config.get("id", "").lower() == (site + "/config/authsettingsV2").lower(),
+            "FOLIO_MAINTENANCE_AUTH_SITE_MISMATCH")
+    props = config["properties"]
+    global_validation = props["globalValidation"]
+    providers = props["identityProviders"]
+    entra = providers["azureActiveDirectory"]
+    validation = entra["validation"]
+    policy = validation["defaultAuthorizationPolicy"]
+    require(props["platform"]["enabled"] is True and not props["platform"].get("configFilePath")
+            and global_validation["requireAuthentication"] is True
+            and global_validation["unauthenticatedClientAction"] == "Return401"
+            and not global_validation.get("excludedPaths")
+            and props["httpSettings"]["requireHttps"] is True
+            and entra["enabled"] is True and not providers.get("customOpenIdConnectProviders")
+            and all(item.get("enabled") in (None, False) for name, item in providers.items()
+                    if name not in {"azureActiveDirectory", "customOpenIdConnectProviders"})
+            and entra["registration"]["openIdIssuer"] == f"https://login.microsoftonline.com/{tenant}/v2.0"
+            and entra["registration"]["clientId"] == audience[6:]
+            and set(validation["allowedAudiences"]) <= {audience, audience[6:]}
+            and bool(validation["allowedAudiences"])
+            and set(policy["allowedPrincipals"]["identities"]) == set(principals)
+            and not policy["allowedPrincipals"].get("groups"), "FOLIO_MAINTENANCE_AUTH_POLICY_MISMATCH")
+
+
+def open_probe(host, path, token=None):
+    require(host in HOSTS and (path in PROBE_PATHS or (path == "/" and token is None)),
             "UNEXPECTED_MAINTENANCE_PROBE_TARGET")
-    request = Request(f"https://{host}{path}", headers={"Cache-Control": "no-cache"}, method="GET")
+    headers = {"Cache-Control": "no-cache"}
+    if token is not None:
+        require_probe_token(token)
+        headers["Authorization"] = f"Bearer {token}"
+    request = Request(f"https://{host}{path}", headers=headers, method="GET")
     opener = build_opener(ProxyHandler({}), NoRedirect())
     try:
-        response = opener.open(request, timeout=15)
+        return opener.open(request, timeout=15)
     except HTTPError as error:
-        response = error
-    with response:
+        return error
+
+
+def maintenance_probe(host, path, status, expected, token=None):
+    with open_probe(host, path, token) as response:
         require(response.code == status, "UNEXPECTED_MAINTENANCE_HTTP_STATUS")
         headers = response.headers
         cache = {value.strip().lower() for value in headers.get("Cache-Control", "").split(",")}
@@ -183,19 +265,27 @@ def read_startup(site):
     return properties["appCommandLine"]
 
 
-def require_maintenance_origins():
+def require_maintenance_origins(token=None):
     held = {"ok": False, "code": "SCHEMA_CUTOVER_MAINTENANCE"}
     for host in HOSTS:
-        maintenance_probe(host, "/api/health/live", 200, {"ok": True, "mode": "schema-cutover-maintenance"})
-        maintenance_probe(host, "/api/health/ready", 503, held)
-        maintenance_probe(host, "/api/runtime-release-sha", 503, held)
+        if token is not None:
+            for path in ("/", *PROBE_PATHS):
+                with open_probe(host, path) as response:
+                    require(response.code == 401, "FOLIO_MAINTENANCE_ORIGIN_NOT_RESTRICTED")
+        maintenance_probe(host, PROBE_PATHS[0], 200, {"ok": True, "mode": "schema-cutover-maintenance"}, token)
+        maintenance_probe(host, PROBE_PATHS[1], 503, held, token)
+        maintenance_probe(host, PROBE_PATHS[2], 503, held, token)
 
 
 def require_readback(env, deployment):
     site = verify_site(env)
     require(active_deployment(site) == deployment, "MAINTENANCE_DEPLOYMENT_CHANGED")
     require(read_startup(site) == STARTUP, "MAINTENANCE_STARTUP_COMMAND_MISMATCH")
-    require_maintenance_origins()
+    token = None
+    if PROBE_AUDIENCE_ENV in env:
+        require_restricted_auth(site, env)
+        token = observer_probe_token(env)
+    require_maintenance_origins(token)
     require(read_startup(site) == STARTUP, "MAINTENANCE_STARTUP_COMMAND_MISMATCH")
     require(active_deployment(site) == deployment, "MAINTENANCE_DEPLOYMENT_CHANGED")
 

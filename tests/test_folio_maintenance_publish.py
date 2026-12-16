@@ -102,7 +102,8 @@ class PublishPhaseTests(unittest.TestCase):
         paths = self.upload_paths
         paths.owner_evidence = self.root / "owner"
         paths.verified_candidate = self.root / "verified-candidate"
-        env = {"FOLIO_MAINTENANCE_MODE": "review-archived-owner-phase",
+        audience = "api://44444444-4444-4444-8444-444444444444"
+        env = {"FOLIO_MAINTENANCE_MODE": "review-archived-owner-phase", gate.handoff.PROBE_AUDIENCE_ENV: audience,
                "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "CONTROL_WORKFLOW_SHA": "f" * 40}
         signed = {"phasePlanSha256": self.approval["upload"], "ownerApprovalSha256": "8" * 64}
         self.write("approval", {"schemaVersion": 1, "upload": None, "activation": None})
@@ -112,6 +113,7 @@ class PublishPhaseTests(unittest.TestCase):
             signature.assert_called_once_with("upload", paths.owner_evidence, env, paths.verified_candidate)
             self.readback.assert_called_once_with(env, DEPLOYMENT)
             self.assertEqual(result["ownerApprovalSha256"], signed["ownerApprovalSha256"])
+            self.assertEqual(result["maintenanceProbeAudience"], audience)
             self.assertFalse(result["publishAuthorized"])
 
             record, _ = gate.checked_reservation(paths, env)

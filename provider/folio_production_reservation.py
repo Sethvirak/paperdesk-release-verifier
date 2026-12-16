@@ -73,6 +73,7 @@ def reserve(approval, signature, record_bytes, preflight_bytes, env, *, now=hand
     require(isinstance(evidence, dict) and all(evidence.get(key) == value for key, value in expected.items()),
             "PRODUCTION_RESERVATION_PREFLIGHT_MISMATCH")
     checked_at = approval_time(evidence["checkedAt"])
+    audience = handoff.probe_audience(evidence.get("maintenanceProbeAudience"))
 
     def require_fresh():
         observed_at = now()
@@ -82,9 +83,12 @@ def reserve(approval, signature, record_bytes, preflight_bytes, env, *, now=hand
         return observed_at
 
     require_fresh()
-    handoff.require_maintenance_origins()
-    require_fresh()
     transport = http or azure.Http()
+    probe_token = proof.request_identity_token(audience, env, transport)
+    handoff.validate_probe_token(probe_token, audience, plan["tenantId"], now(),
+                                 principal=plan["writerPrincipalId"])
+    handoff.require_maintenance_origins(probe_token)
+    require_fresh()
     token = proof.storage_token(plan, plan["writerPrincipalId"], env, transport, now)
     url = f"https://{plan['account']}.blob.core.windows.net/{proof.CONTAINER}/{record['path']}"
     response = transport("PUT", url, {
@@ -105,6 +109,7 @@ def reserve(approval, signature, record_bytes, preflight_bytes, env, *, now=hand
         },
         "recordSha256": digest,
         "publishAuthorized": False,
+        "preflightSha256": plan["preflightSha256"],
     }
 
 

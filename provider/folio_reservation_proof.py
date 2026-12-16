@@ -49,7 +49,7 @@ def approve(raw, signature, now):
     return plan
 
 
-def storage_token(plan, principal, env, http, now):
+def request_identity_token(resource, env, http):
     endpoint = env.get("IDENTITY_ENDPOINT", "")
     secret = env.get("IDENTITY_HEADER", "")
     location = urlsplit(endpoint)
@@ -60,10 +60,14 @@ def storage_token(plan, principal, env, http, now):
         "INVALID_APP_SERVICE_IDENTITY_ENDPOINT",
     )
     require(secret and "\r" not in secret and "\n" not in secret, "MISSING_APP_SERVICE_IDENTITY_HEADER")
-    query = urlencode({"api-version": "2019-08-01", "resource": azure.STORAGE})
+    query = urlencode({"api-version": "2019-08-01", "resource": resource})
     response = http("GET", f"{endpoint}?{query}", {"X-IDENTITY-HEADER": secret})
     require(response.status == 200 and len(response.body) <= 65536, "MANAGED_IDENTITY_UNAVAILABLE")
-    token = handoff.strict_json(response.body)["access_token"]
+    return handoff.strict_json(response.body)["access_token"]
+
+
+def storage_token(plan, principal, env, http, now):
+    token = request_identity_token(azure.STORAGE, env, http)
     claims = azure._claims(token)
     require(
         claims.get("aud") in {azure.STORAGE, azure.STORAGE.rstrip("/")}
