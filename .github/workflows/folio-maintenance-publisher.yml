@@ -32,8 +32,6 @@ jobs:
     timeout-minutes: 15
     env:
       FOLIO_MAINTENANCE_MODE: ${{ inputs.mode }}
-      CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
-      CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
       FOLIO_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
       FOLIO_CANDIDATE_SOURCE_RUN_ID: ${{ inputs.candidate_source_run_id }}
       FOLIO_REVIEWED_ARCHIVE_SHA256: ${{ inputs.reviewed_archive_sha256 }}
@@ -85,6 +83,8 @@ jobs:
 
       - name: Verify the exact candidate and reviewed deploy ZIP
         if: inputs.mode == 'review-candidate'
+        env:
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: |
           set -euo pipefail
           python3 -B scripts/folio_maintenance_candidate.py package \
