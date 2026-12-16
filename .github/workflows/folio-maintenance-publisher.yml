@@ -27,10 +27,17 @@ on:
         description: Wait for a separate protected owner-evidence submission
         type: boolean
         default: false
-      request_publish:
-        description: Request a transfer from the approved protected publisher
-        type: boolean
-        default: false
+    outputs:
+      owner_phase_verified:
+        value: ${{ jobs.review.outputs.owner_phase_verified }}
+      owner_artifact_id:
+        value: ${{ jobs.review.outputs.owner_artifact_id }}
+      owner_producer_run_id:
+        value: ${{ jobs.review.outputs.owner_producer_run_id }}
+      runtime_artifact_id:
+        value: ${{ jobs.review.outputs.runtime_artifact_id }}
+      receipt_artifact_id:
+        value: ${{ jobs.review.outputs.receipt_artifact_id }}
 
 permissions: {}
 
@@ -181,106 +188,11 @@ jobs:
           retention-days: 1
 
   publish:
-    if: >-
-      ${{ inputs.request_publish && inputs.mode == 'review-archived-owner-phase' &&
-          inputs.phase == 'upload' && inputs.use_submitted_evidence &&
-          needs.review.outputs.owner_phase_verified == 'true' &&
-          needs.review.outputs.owner_artifact_id != '' &&
-          needs.review.outputs.owner_producer_run_id != '' }}
+    if: ${{ false }}
     needs: review
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    environment: paperdesk-folio-maintenance-publish
-    permissions:
-      actions: read
-      contents: read
-      id-token: write
-    env:
-      FOLIO_MAINTENANCE_MODE: review-archived-owner-phase
-      FOLIO_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
-      FOLIO_CANDIDATE_SOURCE_RUN_ID: ${{ inputs.candidate_source_run_id }}
-      FOLIO_REVIEWED_ARCHIVE_SHA256: ${{ inputs.reviewed_archive_sha256 }}
-      FOLIO_REVIEWED_ZIP_SHA256: ${{ inputs.reviewed_zip_sha256 }}
-      FOLIO_ACTIVE_PUBLISHER_SHA: ${{ vars.FOLIO_ACTIVE_PUBLISHER_SHA }}
-      FOLIO_MAINTENANCE_PUBLISHER_CLIENT_ID: ${{ vars.FOLIO_MAINTENANCE_PUBLISHER_CLIENT_ID }}
-      FOLIO_PILOT_READER_CLIENT_ID: ${{ vars.FOLIO_MAINTENANCE_OBSERVER_CLIENT_ID }}
-      FOLIO_PILOT_AZURE_TENANT_ID: ${{ vars.FOLIO_PILOT_AZURE_TENANT_ID }}
-      FOLIO_PILOT_AZURE_SUBSCRIPTION_ID: ${{ vars.FOLIO_PILOT_AZURE_SUBSCRIPTION_ID }}
+    timeout-minutes: 5
+    permissions: {}
     steps:
-      - name: Require the separately activated publisher revision
-        env:
-          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: |
-          set -euo pipefail
-          test -n "$FOLIO_ACTIVE_PUBLISHER_SHA"
-          test "$FOLIO_ACTIVE_PUBLISHER_SHA" = "$CONTROL_WORKFLOW_SHA"
-
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
-        with:
-          repository: Sethvirak/paperdesk-release-verifier
-          ref: ${{ job.workflow_sha }}
-          persist-credentials: false
-
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
-        with:
-          artifact-ids: ${{ needs.review.outputs.runtime_artifact_id }}
-          path: ${{ runner.temp }}/folio-transfer/candidate/runtime
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.candidate_source_run_id }}
-
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
-        with:
-          artifact-ids: ${{ needs.review.outputs.receipt_artifact_id }}
-          path: ${{ runner.temp }}/folio-transfer/candidate/receipt
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.candidate_source_run_id }}
-
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
-        with:
-          artifact-ids: ${{ needs.review.outputs.owner_artifact_id }}
-          path: ${{ runner.temp }}/folio-transfer/evidence
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.review.outputs.owner_producer_run_id }}
-
-      - name: Prepare reviewed transfer inputs
-        env:
-          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
-          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
-          FOLIO_ROLLBACK_ASSET_ID: ${{ vars.FOLIO_MAINTENANCE_ROLLBACK_ASSET_ID }}
-          FOLIO_RESERVATION_PROVIDER_SCOPE: ${{ vars.FOLIO_MAINTENANCE_RESERVATION_PROVIDER_SCOPE }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          base="$RUNNER_TEMP/folio-transfer"
-          for name in reservation-record.json created.json observed.json azure-executions.json; do
-            test -f "$base/evidence/$name"
-            test ! -L "$base/evidence/$name"
-          done
-          [[ "$FOLIO_ROLLBACK_ASSET_ID" =~ ^[1-9][0-9]{0,19}$ ]]
-          gh api -H 'Accept: application/octet-stream' \
-            "repos/$GITHUB_REPOSITORY/releases/assets/$FOLIO_ROLLBACK_ASSET_ID" > "$base/rollback.zip"
-          printf '%s' "$FOLIO_RESERVATION_PROVIDER_SCOPE" > "$base/provider-scope.json"
-          python3 -B scripts/folio_maintenance_candidate.py package "$base/candidate" "$base/folio-onedeploy.zip"
-
-      - name: Sign in as the separately scoped Azure observer
-        uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43 # v3
-        with:
-          client-id: ${{ vars.FOLIO_MAINTENANCE_OBSERVER_CLIENT_ID }}
-          tenant-id: ${{ vars.FOLIO_PILOT_AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.FOLIO_PILOT_AZURE_SUBSCRIPTION_ID }}
-
-      - name: Verify Azure evidence and submit a single maintenance transfer
-        env:
-          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
-          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: |
-          set -euo pipefail
-          base="$RUNNER_TEMP/folio-transfer"
-          evidence="$base/evidence"
-          writer="$(jq -er '.writer' "$evidence/azure-executions.json")"
-          reader="$(jq -er '.reader' "$evidence/azure-executions.json")"
-          python3 -B scripts/folio_maintenance_transfer.py \
-            "$evidence/phase.json" "$evidence/handoff.json" "$evidence/migration.json" "$evidence/writer.json" \
-            "$evidence/baseline.json" "$evidence/rollback.json" "$base/folio-onedeploy.zip" "$base/rollback.zip" \
-            "$evidence/created.json" "$evidence/observed.json" "$evidence/reservation-record.json" \
-            "$evidence" "$base/candidate" "$base/provider-scope.json" "$writer" "$reader"
+      - name: Stop until the maintenance publisher is separately activated
+        run: exit 1

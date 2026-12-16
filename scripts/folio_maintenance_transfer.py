@@ -25,13 +25,18 @@ from verify_folio_pilot_azure import (
 
 
 PUBLISH_ENVIRONMENT = "paperdesk-folio-maintenance-publish"
+TRANSFER_WORKFLOW = "Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-transfer.yml"
 SCM_HOST = DEFAULT_HOST.replace(".", ".scm.", 1)
 TRANSFER_PATH = "/api/publish?type=zip&clean=false&restart=false"
 
 
 def publisher_context(env):
-    review_source(env, ARCHIVED_OWNER_MODE)
-    control = env["CONTROL_WORKFLOW_SHA"]
+    control = env.get("CONTROL_WORKFLOW_SHA", "")
+    require(env.get("CONTROL_WORKFLOW_REF") == f"{TRANSFER_WORKFLOW}@{control}",
+            "UNEXPECTED_FOLIO_TRANSFER_WORKFLOW")
+    # The inner review is the same accepted commit, but Azure trusts only the outer transfer workflow.
+    review_env = {**env, "CONTROL_WORKFLOW_REF": f"{WORKFLOW}@{control}"}
+    review_source(review_env, ARCHIVED_OWNER_MODE)
     require(env.get("FOLIO_ACTIVE_PUBLISHER_SHA") == control, "FOLIO_PUBLISHER_REVISION_NOT_APPROVED")
     reader, tenant, subscription = azure_coordinates(env)
     publisher = env.get("FOLIO_MAINTENANCE_PUBLISHER_CLIENT_ID", "")
@@ -41,13 +46,13 @@ def publisher_context(env):
         "repository": CALLER_REPO, "repository_id": CALLER_ID, "repository_owner_id": OWNER_ID,
         "ref": "refs/heads/main", "workflow_ref": CALLER_WORKFLOW, "event_name": "workflow_dispatch",
         "environment": PUBLISH_ENVIRONMENT, "sha": env["GITHUB_SHA"], "run_id": env["GITHUB_RUN_ID"],
-        "run_attempt": "1", "job_workflow_ref": f"{WORKFLOW}@{control}", "job_workflow_sha": control,
+        "run_attempt": "1", "job_workflow_ref": f"{TRANSFER_WORKFLOW}@{control}", "job_workflow_sha": control,
     }
-    return publisher, tenant, subscription, expected
+    return publisher, tenant, subscription, expected, review_env
 
 
 def publisher_bearer(env, context):
-    publisher, tenant, _, expected = context
+    publisher, tenant, _, expected, _ = context
     authorization = env.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
     require(authorization and "\r" not in authorization and "\n" not in authorization, "MISSING_OIDC_AUTHORIZATION")
     oidc = json.loads(get(token_url(env.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")), 65536,
@@ -104,7 +109,7 @@ def publish(paths, env):
     context = publisher_context(env)
     require(paths.owner_evidence is not None and paths.verified_candidate is not None and paths.provider_scope is not None,
             "FOLIO_TRANSFER_NEEDS_SIGNED_AND_AZURE_EVIDENCE")
-    receipt = verify_reservation(paths, env)
+    receipt = verify_reservation(paths, context[4])
     require(receipt.get("azureExecutionsVerified") == {"writer": paths.writer_execution, "reader": paths.reader_execution},
             "FOLIO_TRANSFER_PROVIDER_EVIDENCE_MISSING")
     record, record_digest = handoff.read_document(paths.record)

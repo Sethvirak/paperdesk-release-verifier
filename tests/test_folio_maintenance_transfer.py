@@ -17,6 +17,7 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
     def setUp(self):
         self.env = {
             **CONTEXT,
+            "CONTROL_WORKFLOW_REF": f"{transfer.TRANSFER_WORKFLOW}@{CONTEXT['CONTROL_WORKFLOW_SHA']}",
             "FOLIO_MAINTENANCE_MODE": transfer.ARCHIVED_OWNER_MODE,
             "FOLIO_ACTIVE_PUBLISHER_SHA": CONTEXT["CONTROL_WORKFLOW_SHA"],
             "FOLIO_PILOT_READER_CLIENT_ID": "11111111-1111-4111-8111-111111111111",
@@ -31,6 +32,8 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
             ({**self.env, "FOLIO_MAINTENANCE_PUBLISHER_CLIENT_ID": self.env["FOLIO_PILOT_READER_CLIENT_ID"]},
              "UNEXPECTED_FOLIO_PUBLISHER_IDENTITY"),
             ({**self.env, "GITHUB_RUN_ATTEMPT": "2"}, "MAINTENANCE_PUBLISHER_INVALID_REVIEW_CONTEXT"),
+            ({**self.env, "CONTROL_WORKFLOW_REF": CONTEXT["CONTROL_WORKFLOW_REF"]},
+             "UNEXPECTED_FOLIO_TRANSFER_WORKFLOW"),
         ):
             with self.subTest(reason=reason), patch.object(transfer, "verify_reservation") as reservation:
                 with self.assertRaisesRegex(Refusal, reason):
