@@ -23,6 +23,8 @@ The command checks both ZIPs, the committed migration, accepted rollback, old de
 
 The returned transfer settings specify ZIP upload with clean and restart both disabled. Azure documents these as distinct controls. The separate publisher needs production authorization and must record the provider response and resulting deployment ID. After an ambiguous transfer, reconcile the provider deployment and the installed contents before considering any retry. [Azure App Service ZIP deployment options](https://learn.microsoft.com/en-us/azure/app-service/deploy-zip)
 
+For an archived Folio build, the protected review workflow can use the owner-signed upload path by supplying `--owner-evidence` and `--verified-candidate` to `check-upload`, `reservation-intent`, or `check-reservation`. Resolve the candidate archive and original verification receipt from the independently verified first-party build in the same protected workflow before invoking this path. The owner path rechecks the exact phase and handoff, migration and rollback receipts, both packages, the live maintenance readback, and the fresh writer hold with the old file-based approvals closed. The command uses the independently scoped site reader and returns evidence without publication authority.
+
 ## Check production reservation evidence
 
 `check-upload` also returns the production reservation path and the conditional-create headers. The path depends on the exact Folio site and current active deployment. Updating the ZIP, phase plan, or run does not create another slot on that deployment.

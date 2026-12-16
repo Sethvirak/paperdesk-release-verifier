@@ -98,6 +98,37 @@ class PublishPhaseTests(unittest.TestCase):
         self.assertEqual(result["candidateSha"], TARGET)
         self.assertNotIn("publish_authorized", result)
 
+    def test_signed_upload_runs_full_preflight_with_legacy_approvals_closed(self):
+        paths = self.upload_paths
+        paths.owner_evidence = self.root / "owner"
+        paths.verified_candidate = self.root / "verified-candidate"
+        env = {"FOLIO_MAINTENANCE_MODE": "review-archived-owner-phase",
+               "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "CONTROL_WORKFLOW_SHA": "f" * 40}
+        signed = {"phasePlanSha256": self.approval["upload"], "ownerApprovalSha256": "8" * 64}
+        self.write("approval", {"schemaVersion": 1, "upload": None, "activation": None})
+        self.write("handoff_approval", {"schemaVersion": 1, "approval": None})
+        with patch("folio_maintenance_owner_approval.verify_owner_phase", return_value=signed) as signature:
+            result = gate.verify_phase("check-upload", paths, env)
+            signature.assert_called_once_with("upload", paths.owner_evidence, env, paths.verified_candidate)
+            self.readback.assert_called_once_with(env, DEPLOYMENT)
+            self.assertEqual(result["ownerApprovalSha256"], signed["ownerApprovalSha256"])
+            self.assertFalse(result["publishAuthorized"])
+
+            record, _ = gate.checked_reservation(paths, env)
+            self.assertEqual(record["deploymentId"], DEPLOYMENT)
+            self.assertEqual(record["phasePlanSha256"], signed["phasePlanSha256"])
+
+            self.readback.reset_mock()
+            signature.return_value = {**signed, "phasePlanSha256": "9" * 64}
+            with self.assertRaisesRegex(gate.Refusal, "SIGNED_FOLIO_UPLOAD_PHASE_MISMATCH"):
+                gate.verify_phase("check-upload", paths, env)
+            self.readback.assert_not_called()
+
+            signature.side_effect = gate.Refusal("FOLIO_OWNER_SIGNATURE_INVALID")
+            with self.assertRaisesRegex(gate.Refusal, "FOLIO_OWNER_SIGNATURE_INVALID"):
+                gate.verify_phase("check-upload", paths, env)
+            self.readback.assert_not_called()
+
     def test_reservation_path_is_shared_by_all_uploads_for_one_live_deployment(self):
         release = self.handoff["releasePlan"]
         slot = gate.reservation_path(release)
