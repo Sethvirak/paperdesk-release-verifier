@@ -10,7 +10,6 @@ import tempfile
 from pathlib import Path
 
 import folio_maintenance_handoff as handoff
-from folio_maintenance_candidate import review_candidate_package, review_inputs
 from folio_maintenance_publish import phase_approval, require_window
 from folio_maintenance_publisher import ARCHIVED_OWNER_MODE, review_source
 from folio_single_onedeploy import CALLER_ID
@@ -69,7 +68,10 @@ def verify_owner_phase(phase, directory, env, candidate_directory=None):
     })
     release = release_plan["releasePlan"]
     if archived:
-        candidate, source_run = review_inputs(env)
+        # The Azure reservation image imports the signature verifier without GitHub package tooling.
+        import folio_maintenance_candidate as candidate_review
+
+        candidate, source_run = candidate_review.review_inputs(env)
         require(candidate_directory is not None and release["candidateSha"] == candidate
                 and release["sourceRunId"] == source_run and release["sourceRunAttempt"] == "1"
                 and release["archiveSha256"] == env["FOLIO_REVIEWED_ARCHIVE_SHA256"]
@@ -98,7 +100,7 @@ def verify_owner_phase(phase, directory, env, candidate_directory=None):
     verify_signature(record, read_small_file(directory / "owner-approval.json.sig"), phase)
     if archived:
         with tempfile.TemporaryDirectory(prefix="folio-owner-candidate-") as work:
-            review_candidate_package(candidate_directory, Path(work) / "folio-onedeploy.zip", env)
+            candidate_review.review_candidate_package(candidate_directory, Path(work) / "folio-onedeploy.zip", env)
     require_window(plan, handoff.utc_now())
     return {
         "status": "FOLIO_OWNER_PHASE_SIGNATURE_VERIFIED",

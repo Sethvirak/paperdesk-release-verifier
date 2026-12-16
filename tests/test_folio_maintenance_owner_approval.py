@@ -152,7 +152,7 @@ class OwnerApprovalTests(unittest.TestCase):
         candidate = self.root / "candidate"
         self.sign()
 
-        with patch.object(owner, "review_candidate_package") as verify_package:
+        with patch("folio_maintenance_candidate.review_candidate_package") as verify_package:
             for key, value in (
                 ("FOLIO_CANDIDATE_SHA", "d" * 40),
                 ("FOLIO_CANDIDATE_SOURCE_RUN_ID", "222"),
