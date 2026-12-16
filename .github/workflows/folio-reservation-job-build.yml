@@ -23,10 +23,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build proof image and check that unsigned starts fail closed
+      - name: Build proof image and verify signatures as the runtime user
         run: |
           set -euo pipefail
           docker build --file provider/folio-reservation-job.Dockerfile --tag folio-reservation-proof:check .
+          docker run --rm --network none --entrypoint sh folio-reservation-proof:check -ec '
+            test "$(id -u)" -eq 10001
+            cd "$(mktemp -d)"
+            ssh-keygen -q -t ed25519 -N "" -f fixture-key
+            printf "%s\n" "Folio proof signature fixture" > approval
+            printf "%s %s\n" folio-production-owner "$(cat fixture-key.pub)" > allowed-signers
+            ssh-keygen -Y sign -f fixture-key -n folio-maintenance-owner-v1-reservation-proof approval
+            ssh-keygen -Y verify -f allowed-signers -I folio-production-owner \
+              -n folio-maintenance-owner-v1-reservation-proof -s approval.sig < approval
+          '
           for mode in reserve readback; do
             status=0
             output="$(docker run --rm --network none folio-reservation-proof:check "$mode" 2>&1)" || status="$?"
