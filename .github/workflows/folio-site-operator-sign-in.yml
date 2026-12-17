@@ -1,0 +1,63 @@
+name: Folio site operator sign-in
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  verify_operator:
+    if: github.repository == 'Sethvirak/MasterDataStructure' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: paperdesk-folio-site-config-operator
+    permissions:
+      id-token: write
+    env:
+      AZURE_CORE_OUTPUT: none
+      OPERATOR_CLIENT_ID: ${{ vars.FOLIO_SITE_OPERATOR_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.FOLIO_PILOT_AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.FOLIO_PILOT_AZURE_SUBSCRIPTION_ID }}
+      FOLIO_SITE_RESOURCE_ID: ${{ vars.FOLIO_SITE_OPERATOR_RESOURCE_ID }}
+    steps:
+      - name: Check the site operator inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          guid='[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}'
+          [[ "$OPERATOR_CLIENT_ID" =~ ^$guid$ ]]
+          [[ "$AZURE_TENANT_ID" =~ ^$guid$ ]]
+          [[ "$AZURE_SUBSCRIPTION_ID" =~ ^$guid$ ]]
+          site_pattern="^/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/[[:alnum:]_.()-]+/providers/Microsoft\\.Web/sites/[[:alnum:]-]+$"
+          [[ "$FOLIO_SITE_RESOURCE_ID" =~ $site_pattern ]]
+
+      - name: Sign in as the dedicated Folio site operator
+        uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43 # v3.0.0
+        env:
+          AZURE_LOGIN_PRE_CLEANUP: 'true'
+          AZURE_LOGIN_POST_CLEANUP: 'true'
+        with:
+          client-id: ${{ vars.FOLIO_SITE_OPERATOR_CLIENT_ID }}
+          tenant-id: ${{ vars.FOLIO_PILOT_AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.FOLIO_PILOT_AZURE_SUBSCRIPTION_ID }}
+          enable-AzPSSession: false
+
+      - name: Verify site and configuration read access
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(az account show --query id --output tsv --only-show-errors)" == "$AZURE_SUBSCRIPTION_ID" ]]
+          [[ "$(az account show --query tenantId --output tsv --only-show-errors)" == "$AZURE_TENANT_ID" ]]
+          [[ "$(az account show --query user.type --output tsv --only-show-errors)" == servicePrincipal ]]
+          [[ "$(az account show --query user.name --output tsv --only-show-errors)" == "$OPERATOR_CLIENT_ID" ]]
+
+          read_id() {
+            az rest --method get --url "https://management.azure.com$1?api-version=2025-03-01" \
+              --query id --output tsv --only-show-errors
+          }
+          shopt -s nocasematch
+          [[ "$(read_id "$FOLIO_SITE_RESOURCE_ID")" == "$FOLIO_SITE_RESOURCE_ID" ]]
+          [[ "$(read_id "$FOLIO_SITE_RESOURCE_ID/config/web")" == "$FOLIO_SITE_RESOURCE_ID/config/web" ]]
+          [[ "$(read_id "$FOLIO_SITE_RESOURCE_ID/config/authsettingsV2")" == "$FOLIO_SITE_RESOURCE_ID/config/authsettingsV2" ]]
+          printf 'Folio site operator sign-in and configuration reads verified.\n'
+
