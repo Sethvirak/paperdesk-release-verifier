@@ -35,6 +35,15 @@ def run_job(mode, env):
             read_input(env, "FOLIO_RESERVATION_PREFLIGHT_B64", limit),
             env,
         )
+    if mode == "production-inspect":
+        from provider import folio_production_reservation
+
+        return folio_production_reservation.inspect_recovery(
+            read_input(env, "FOLIO_READER_APPROVAL_B64", limit),
+            read_input(env, "FOLIO_READER_SIGNATURE_B64", limit),
+            read_input(env, "FOLIO_RESERVATION_RECORD_B64", limit),
+            env,
+        )
     if mode == "production-readback":
         from provider import folio_production_reservation
 
@@ -56,7 +65,7 @@ def run_job(mode, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("reserve", "readback", "production-reserve", "production-readback"))
+    parser.add_argument("mode", choices=("reserve", "readback", "production-reserve", "production-readback", "production-inspect"))
     args = parser.parse_args()
     try:
         result = run_job(args.mode, os.environ)

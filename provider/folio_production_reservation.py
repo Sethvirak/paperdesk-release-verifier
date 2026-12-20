@@ -9,7 +9,7 @@ from provider import folio_reservation_proof as proof
 from provider import private_release_bridge_azure as azure
 import folio_maintenance_handoff as handoff
 from folio_maintenance_publish import (
-    OBSERVATION_KEYS, RESERVATION_HEADERS, reservation_bytes, reservation_path, require_window,
+    OBSERVATION_KEYS, RESERVATION_HEADERS, RESERVATION_PREFLIGHT_MAX_AGE, reservation_bytes, reservation_path, require_window,
 )
 from folio_single_onedeploy import DIGEST, PLAN_SCOPE, POSITIVE_INTEGER, approval_time
 from folio_reservation_recovery import selected_path
@@ -18,7 +18,9 @@ from verify_folio_pilot_azure import SHA, require
 
 PHASE = "production-reservation-readback"
 WRITE_PHASE = "production-reservation-write"
-PREFLIGHT_MAX_AGE = timedelta(minutes=3)
+INSPECT_PHASE = "production-reservation-inspect"
+LIVE_HOLD_MAX_AGE = timedelta(seconds=90)
+INSPECTION_MAX_WINDOW = timedelta(minutes=15)
 APPROVAL_KEYS = {
     "schemaVersion", "phase", "account", "tenantId", "writerPrincipalId", "readerPrincipalId",
     "recordSha256", "notBefore", "expiresAt",
@@ -81,7 +83,7 @@ def reserve(approval, signature, record_bytes, preflight_bytes, env, *, now=hand
     def require_fresh():
         observed_at = now()
         require_window(plan, observed_at)
-        require(timedelta(0) <= observed_at - checked_at <= PREFLIGHT_MAX_AGE,
+        require(timedelta(0) <= observed_at - checked_at <= RESERVATION_PREFLIGHT_MAX_AGE,
                 "PRODUCTION_RESERVATION_PREFLIGHT_EXPIRED")
         return observed_at
 
@@ -90,17 +92,24 @@ def reserve(approval, signature, record_bytes, preflight_bytes, env, *, now=hand
     probe_token = proof.request_identity_token(audience, env, transport)
     handoff.validate_probe_token(probe_token, audience, plan["tenantId"], now(),
                                  principal=plan["writerPrincipalId"])
+    hold_started_at = require_fresh()
     handoff.require_maintenance_origins(probe_token)
     require_fresh()
     token = proof.storage_token(plan, plan["writerPrincipalId"], env, transport, now)
     url = f"https://{plan['account']}.blob.core.windows.net/{proof.CONTAINER}/{record['path']}"
+    submitted_at = require_fresh()
+    require(timedelta(0) <= submitted_at - hold_started_at <= LIVE_HOLD_MAX_AGE,
+            "PRODUCTION_RESERVATION_LIVE_HOLD_EXPIRED")
     response = transport("PUT", url, {
         **RESERVATION_HEADERS,
         "Authorization": f"Bearer {token}",
         "x-ms-version": "2023-11-03",
-        "x-ms-date": format_datetime(require_fresh(), usegmt=True),
+        "x-ms-date": format_datetime(submitted_at, usegmt=True),
     }, record_bytes)
-    observed_at = require_fresh()
+    # Retain an actual confirmed creation even if the response crossed a
+    # deadline. The transfer verifier independently refuses expired evidence.
+    observed_at = now()
+    require(observed_at >= submitted_at, "PRODUCTION_RESERVATION_CLOCK_REVERSED")
     etag = azure._header(response, "ETag")
     require(response.status == 201 and isinstance(etag, str) and proof.ETAG.fullmatch(etag),
             "PRODUCTION_RESERVATION_CREATE_UNCONFIRMED")
@@ -153,4 +162,40 @@ def readback(approval, signature, record_bytes, created, env, *, now=handoff.utc
         },
         "recordSha256": digest,
         "publishAuthorized": False,
+    }
+
+
+def inspect_recovery(approval, signature, record_bytes, env, *, now=handoff.utc_now, http=None):
+    """Reconcile an ambiguous prior recovery reservation without creating or changing it."""
+    plan, record, digest = approve_record(INSPECT_PHASE, approval, signature, record_bytes, now)
+    original_path = reservation_path({**PLAN_SCOPE, "expectedDeploymentId": record["deploymentId"]})
+    require(record["path"] != original_path, "PRODUCTION_RESERVATION_INSPECTION_REQUIRES_RECOVERY_SLOT")
+    require(approval_time(plan["expiresAt"]) - approval_time(plan["notBefore"]) <= INSPECTION_MAX_WINDOW,
+            "PRODUCTION_RESERVATION_INSPECTION_WINDOW_TOO_LONG")
+    transport = http or azure.Http()
+    token = proof.storage_token(plan, plan["readerPrincipalId"], env, transport, now)
+    require_window(plan, now())
+    url = f"https://{plan['account']}.blob.core.windows.net/{proof.CONTAINER}/{record['path']}"
+    response = transport("GET", url, {
+        "Authorization": f"Bearer {token}",
+        "x-ms-version": "2023-11-03",
+        "x-ms-date": format_datetime(now(), usegmt=True),
+    })
+    observed_at = now()
+    require_window(plan, observed_at)
+    if response.status == 404:
+        require(azure._header(response, "x-ms-error-code") == "BlobNotFound",
+                "PRODUCTION_RESERVATION_ABSENCE_UNCONFIRMED")
+        state = "absent"
+        etag = None
+    else:
+        etag = azure._header(response, "ETag")
+        require(response.status == 200 and isinstance(etag, str) and proof.ETAG.fullmatch(etag),
+                "PRODUCTION_RESERVATION_INSPECTION_UNCONFIRMED")
+        state = "present-exact" if response.body == record_bytes else "present-different"
+    return {
+        "schemaVersion": 1, "path": record["path"], "recordSha256": digest, "state": state,
+        "status": response.status, "etag": etag, "principalId": plan["readerPrincipalId"],
+        "requestId": proof.provider_request_id(response),
+        "observedAt": observed_at.strftime("%Y-%m-%dT%H:%M:%SZ"), "publishAuthorized": False,
     }

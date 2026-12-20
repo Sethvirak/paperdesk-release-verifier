@@ -135,6 +135,12 @@ class ReservationProviderTests(unittest.TestCase):
                     pause=lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds),
                 )
         self.assertEqual(elapsed[0], 20)
+    def test_inspection_execution_is_never_a_production_reader_receipt(self):
+        reader = self.executions[self.names["reader"]]["properties"]["template"]["containers"][0]
+        reader["args"] = ["production-inspect"]
+        with self.assertRaisesRegex(Refusal, "UNEXPECTED_FOLIO_RESERVATION_EXECUTION_SCOPE"):
+            self.check()
+
     def test_case_escaped_or_unrelated_execution_names_never_reach_logs(self):
         self.names["writer"] = "folio-proof-review-reserve-abc' | project Log"
         with self.assertRaisesRegex(Refusal, "UNEXPECTED_FOLIO_RESERVATION_EXECUTION"):

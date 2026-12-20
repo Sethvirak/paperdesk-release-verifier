@@ -19,6 +19,9 @@ from verify_folio_pilot_azure import SHA, Refusal, require
 
 APPROVAL = Path(__file__).resolve().parents[1] / ".github" / "folio-maintenance-publish-approval.json"
 WRITER_MAX_AGE = timedelta(minutes=3)
+# The reservation carries no ZIP publication authority. Its signed preflight
+# can survive approval and job startup, while actual writer freshness is separate.
+RESERVATION_PREFLIGHT_MAX_AGE = timedelta(minutes=8)
 COMMON_KEYS = {"schemaVersion", "handoffPlanSha256", "writerReceiptSha256", "notBefore", "expiresAt"}
 PHASE_KEYS = {
     "upload": COMMON_KEYS | {"writerHoldId", "installedManifestSha256"},
@@ -180,7 +183,7 @@ def verify_reservation(paths, env, *, historical_preflight=False, ingestion_wait
             preflight_at = approval_time(preflight["checkedAt"])
             written_at = approval_time(created["observedAt"])
             require(approval_time(plan["notBefore"]) <= preflight_at <= written_at
-                    and written_at - preflight_at <= WRITER_MAX_AGE, "FOLIO_RESERVATION_PREFLIGHT_EXPIRED")
+                    and written_at - preflight_at <= RESERVATION_PREFLIGHT_MAX_AGE, "FOLIO_RESERVATION_PREFLIGHT_EXPIRED")
         receipt["azureExecutionsVerified"] = check_provider_receipts(
             env, {role: scopes[role] for role in executors}, executors, observations, read_digest,
             preflight_sha256=preflight_digest, ingestion_wait_seconds=ingestion_wait_seconds,

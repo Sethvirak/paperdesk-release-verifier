@@ -191,6 +191,10 @@ class PublishPhaseTests(unittest.TestCase):
         self.readback.assert_not_called()
 
     def test_transfer_rechecks_original_writer_at_the_exact_provider_bound_preflight(self):
+        self.upload["expiresAt"] = "2026-01-01T12:36:00Z"
+        self.write("upload", self.upload)
+        self.approval["upload"] = gate.phase_digest("upload", self.upload)
+        self.write("approval", self.approval)
         paths = self.upload_paths
         paths.owner_evidence = self.root / "owner"
         paths.verified_candidate = self.root / "candidate"
@@ -203,9 +207,9 @@ class PublishPhaseTests(unittest.TestCase):
             paths.preflight = self.write("preflight", preflight)
             paths.record = self.write("record", gate.reservation_bytes(record))
             created = {"schemaVersion": 1, "path": record["path"], "principalId": DEPLOYMENT,
-                       "requestId": HOLD_ID, "etag": '"0x0123"', "status": 201, "observedAt": "2026-01-01T12:23:00Z"}
+                       "requestId": HOLD_ID, "etag": '"0x0123"', "status": 201, "observedAt": "2026-01-01T12:26:00Z"}
             observed = {**created, "principalId": OTHER_DEPLOYMENT, "status": 200,
-                        "requestId": "44444444-4444-4444-8444-444444444444", "observedAt": "2026-01-01T12:24:00Z"}
+                        "requestId": "44444444-4444-4444-8444-444444444444", "observedAt": "2026-01-01T12:26:30Z"}
             paths.created = self.write("created", created)
             paths.observed = self.write("observed", observed)
             paths.provider_scope = self.write("provider_scope", {"schemaVersion": 1, "writer": {}, "reader": {}})
@@ -223,6 +227,12 @@ class PublishPhaseTests(unittest.TestCase):
                     gate.verify_reservation(paths, env, historical_preflight=True)
                 self.write("preflight", {**preflight, "checkedAt": "2026-01-01T12:24:00Z"})
                 with self.assertRaisesRegex(gate.Refusal, "WRITER_RECEIPT_EXPIRED"):
+                    gate.verify_reservation(paths, env, historical_preflight=True)
+                self.write("preflight", preflight)
+                self.write("created", {**created, "observedAt": "2026-01-01T12:30:01Z"})
+                self.write("observed", {**observed, "observedAt": "2026-01-01T12:30:02Z"})
+                self.clock.return_value = NOW + timedelta(minutes=9)
+                with self.assertRaisesRegex(gate.Refusal, "FOLIO_RESERVATION_PREFLIGHT_EXPIRED"):
                     gate.verify_reservation(paths, env, historical_preflight=True)
 
     def test_activation_needs_separate_approval_then_reads_new_deployment_in_maintenance(self):
