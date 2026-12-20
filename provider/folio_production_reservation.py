@@ -12,6 +12,7 @@ from folio_maintenance_publish import (
     OBSERVATION_KEYS, RESERVATION_HEADERS, reservation_bytes, reservation_path, require_window,
 )
 from folio_single_onedeploy import DIGEST, PLAN_SCOPE, POSITIVE_INTEGER, approval_time
+from folio_reservation_recovery import selected_path
 from verify_folio_pilot_azure import SHA, require
 
 
@@ -44,7 +45,9 @@ def approve_record(phase, approval, signature, record_bytes, now, extra_keys=fro
     record = handoff.strict_json(record_bytes)
     handoff.exact_document(record, RECORD_KEYS, "INVALID_PRODUCTION_RESERVATION_RECORD")
     require(record["operation"] == "maintenance-upload" and proof.GUID.fullmatch(record["deploymentId"])
-            and record["path"] == reservation_path({**PLAN_SCOPE, "expectedDeploymentId": record["deploymentId"]})
+            and record["path"] == selected_path(
+                reservation_path({**PLAN_SCOPE, "expectedDeploymentId": record["deploymentId"]}),
+                record["candidateSha"], record["candidateZipSha256"], record["rollbackZipSha256"])
             and SHA.fullmatch(record["candidateSha"]) and SHA.fullmatch(record["workflowSha"])
             and POSITIVE_INTEGER.fullmatch(record["runId"])
             and all(DIGEST.fullmatch(record[key]) for key in RECORD_KEYS if key.endswith("Sha256")),

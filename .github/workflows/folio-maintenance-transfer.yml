@@ -171,6 +171,7 @@ jobs:
 
       - name: Check live holds and prepare the signed reservation inputs
         env:
+          GH_TOKEN: ${{ github.token }}
           CONTROL_WORKFLOW_REF: ${{ format('Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-publisher.yml@{0}', job.workflow_sha) }}
           CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: |
@@ -273,6 +274,7 @@ jobs:
 
       - name: Verify Azure reservation before requesting a fresh writer receipt
         env: &final_transfer_environment
+          GH_TOKEN: ${{ github.token }}
           CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
           CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
           FOLIO_RESERVATION_PROVIDER_SCOPE: ${{ vars.FOLIO_MAINTENANCE_RESERVATION_PROVIDER_SCOPE }}
