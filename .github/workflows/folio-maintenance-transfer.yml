@@ -43,11 +43,7 @@ jobs:
       reviewed_zip_sha256: ${{ inputs.reviewed_zip_sha256 }}
 
   preflight:
-    if: >-
-      ${{ inputs.request_publish && needs.review.outputs.owner_phase_verified == 'true' &&
-          needs.review.outputs.owner_artifact_id != '' &&
-          needs.review.outputs.owner_producer_run_id != '' }}
-    needs: review
+    if: inputs.request_publish
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: paperdesk-folio-maintenance-preflight
@@ -57,6 +53,10 @@ jobs:
       id-token: write
     outputs:
       artifact_id: ${{ steps.preflight.outputs.artifact-id }}
+      owner_artifact_id: ${{ steps.owner_evidence.outputs.artifact_id }}
+      owner_producer_run_id: ${{ steps.owner_evidence.outputs.producer_run_id }}
+      runtime_artifact_id: ${{ steps.candidate_source.outputs.runtime_id }}
+      receipt_artifact_id: ${{ steps.candidate_source.outputs.receipt_id }}
     env: &transfer_inputs
       FOLIO_MAINTENANCE_MODE: review-archived-owner-phase
       FOLIO_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
@@ -86,29 +86,29 @@ jobs:
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
 
-      - &candidate_archive
+      - name: Resolve the independently verified source artifacts
+        id: candidate_source
+        env:
+          CONTROL_WORKFLOW_REF: ${{ format('Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-publisher.yml@{0}', job.workflow_sha) }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/folio_maintenance_candidate.py source
+
+      - name: Download the verified runtime before requesting the fresh writer receipt
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          artifact-ids: ${{ needs.review.outputs.runtime_artifact_id }}
+          artifact-ids: ${{ steps.candidate_source.outputs.runtime_id }}
           path: ${{ runner.temp }}/folio-transfer/candidate/runtime
           github-token: ${{ github.token }}
           run-id: ${{ inputs.candidate_source_run_id }}
 
-      - &candidate_receipt
+      - name: Download the independent verification receipt
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          artifact-ids: ${{ needs.review.outputs.receipt_artifact_id }}
+          artifact-ids: ${{ steps.candidate_source.outputs.receipt_id }}
           path: ${{ runner.temp }}/folio-transfer/candidate/receipt
           github-token: ${{ github.token }}
           run-id: ${{ inputs.candidate_source_run_id }}
-
-      - &owner_evidence
-        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
-        with:
-          artifact-ids: ${{ needs.review.outputs.owner_artifact_id }}
-          path: ${{ runner.temp }}/folio-transfer/evidence
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.review.outputs.owner_producer_run_id }}
 
       - &prepare_packages
         name: Prepare reviewed packages
@@ -133,6 +133,42 @@ jobs:
           tenant-id: ${{ vars.FOLIO_PILOT_AZURE_TENANT_ID }}
           subscription-id: ${{ vars.FOLIO_PILOT_AZURE_SUBSCRIPTION_ID }}
 
+      - name: Await signed owner evidence after package preparation
+        id: owner_evidence
+        env:
+          CONTROL_WORKFLOW_REF: ${{ format('Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-publisher.yml@{0}', job.workflow_sha) }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/folio_maintenance_evidence.py await
+
+      - name: Download the approved run-bound owner evidence artifact
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ steps.owner_evidence.outputs.artifact_id }}
+          path: ${{ runner.temp }}/folio-transfer/evidence
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.owner_evidence.outputs.producer_run_id }}
+
+      - name: Require the independent owner review before issuing a reservation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..18}; do
+            review="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/1/jobs" \
+              --jq '.jobs[] | select(.name == "transfer / review / review") | [.status, .conclusion] | @tsv')"
+            if [[ "$review" == $'completed\tsuccess' ]]; then
+              exit 0
+            fi
+            if [[ "$review" == completed$'\t'* ]]; then
+              echo 'The independent owner review did not succeed.' >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          echo 'The independent owner review did not finish in time.' >&2
+          exit 1
+
       - name: Check live holds and prepare the signed reservation inputs
         env:
           CONTROL_WORKFLOW_REF: ${{ format('Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-publisher.yml@{0}', job.workflow_sha) }}
@@ -156,7 +192,14 @@ jobs:
           retention-days: 1
 
   publish:
-    if: ${{ inputs.request_publish && needs.preflight.outputs.artifact_id != '' }}
+    if: >-
+      ${{ inputs.request_publish && needs.review.outputs.owner_phase_verified == 'true' &&
+          needs.preflight.outputs.artifact_id != '' &&
+          needs.review.outputs.owner_artifact_id != '' && needs.review.outputs.owner_producer_run_id != '' &&
+          needs.review.outputs.owner_artifact_id == needs.preflight.outputs.owner_artifact_id &&
+          needs.review.outputs.owner_producer_run_id == needs.preflight.outputs.owner_producer_run_id &&
+          needs.review.outputs.runtime_artifact_id == needs.preflight.outputs.runtime_artifact_id &&
+          needs.review.outputs.receipt_artifact_id == needs.preflight.outputs.receipt_artifact_id }}
     needs: [review, preflight]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -169,9 +212,27 @@ jobs:
     steps:
       - *activated_revision
       - *source
-      - *candidate_archive
-      - *candidate_receipt
-      - *owner_evidence
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.review.outputs.runtime_artifact_id }}
+          path: ${{ runner.temp }}/folio-transfer/candidate/runtime
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_source_run_id }}
+
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.review.outputs.receipt_artifact_id }}
+          path: ${{ runner.temp }}/folio-transfer/candidate/receipt
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_source_run_id }}
+
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.review.outputs.owner_artifact_id }}
+          path: ${{ runner.temp }}/folio-transfer/evidence
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.review.outputs.owner_producer_run_id }}
+
       - *prepare_packages
 
       - name: Download the preflight from this run by its exact artifact ID

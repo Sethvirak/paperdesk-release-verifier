@@ -74,6 +74,23 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
         self.assertLess(publish.index("await-reservation"), publish.index("*observer_login"))
         self.assertLess(publish.index("cmp -s"), publish.index("folio_maintenance_transfer.py"))
 
+    def test_preflight_packages_are_prepared_before_the_fresh_writer_receipt(self):
+        source = Path(transfer.__file__).resolve().parents[1] / ".github/workflows/folio-maintenance-transfer.yml"
+        _, preflight = source.read_text(encoding="utf-8").split("\n  preflight:\n")
+        preflight, publish = preflight.split("\n  publish:\n")
+        self.assertNotIn("needs: review", preflight)
+        self.assertLess(preflight.index("folio_maintenance_candidate.py source"), preflight.index("Prepare reviewed packages"))
+        self.assertLess(preflight.index("Prepare reviewed packages"), preflight.index("Await signed owner evidence after package preparation"))
+        self.assertLess(preflight.index("Sign in as the separately scoped Azure observer"),
+                        preflight.index("Await signed owner evidence after package preparation"))
+        self.assertLess(preflight.index("folio_maintenance_evidence.py await"),
+                        preflight.index("folio_maintenance_publish.py prepare-reservation"))
+        self.assertLess(preflight.index("Require the independent owner review before issuing a reservation"),
+                        preflight.index("folio_maintenance_publish.py prepare-reservation"))
+        for output in ("owner_artifact_id", "owner_producer_run_id", "runtime_artifact_id", "receipt_artifact_id"):
+            self.assertIn(f"needs.review.outputs.{output} == needs.preflight.outputs.{output}", publish)
+        self.assertIn("needs.review.outputs.owner_phase_verified == 'true'", publish)
+
     def test_one_post_to_exact_kudu_host_for_each_transport_attempt(self):
         for status in (202, 403, 503):
             with self.subTest(status=status), patch.object(transfer, "HTTPSConnection") as dial:

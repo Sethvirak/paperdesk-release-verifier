@@ -37,7 +37,7 @@ class CandidateWorkflowTests(unittest.TestCase):
             job_header, _, steps = workflow.partition("    steps:\n")
             self.assertNotIn("job.workflow_", job_header)
             step_blocks.extend(re.split(r"(?m)^      - ", steps))
-        for command, expected_count in (("source", 1), ("package", 2)):
+        for command, expected_count in (("source", 2), ("package", 2)):
             with self.subTest(command=command):
                 invocation = f"python3 -B scripts/folio_maintenance_candidate.py {command}"
                 matching_steps = [step for step in step_blocks if invocation in step]
