@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 import re
+import time
 
 import folio_maintenance_handoff as handoff
 from folio_single_onedeploy import approval_time
@@ -60,7 +61,8 @@ def read_execution(azure, group, environment, role, scope, name, level):
     return name, job, mode, start, end
 
 
-def check_provider_receipts(env, scopes, names, observations, record_digest, azure=az_json, *, preflight_sha256=None):
+def check_provider_receipts(env, scopes, names, observations, record_digest, azure=az_json, *,
+                            preflight_sha256=None, ingestion_wait_seconds=0, clock=time.monotonic, pause=time.sleep):
     for field in (scopes, names, observations):
         require(isinstance(field, dict) and field.keys() == JOBS.keys(), "INVALID_FOLIO_RESERVATION_PROVIDER_INPUT")
     for scope in scopes.values():
@@ -76,6 +78,7 @@ def check_provider_receipts(env, scopes, names, observations, record_digest, azu
     require(workspace["id"].lower() == f"{group}/providers/Microsoft.OperationalInsights/workspaces/{WORKSPACE}".lower()
             and GUID.fullmatch(workspace["customerId"]), "UNEXPECTED_FOLIO_RESERVATION_LOG_WORKSPACE")
 
+    deadline = clock() + ingestion_wait_seconds
     verified = {}
     for role in JOBS:
         expected = observations[role]
@@ -90,9 +93,15 @@ def check_provider_receipts(env, scopes, names, observations, record_digest, azu
             f"| where ContainerGroupName == '{name}' or ContainerGroupName startswith '{name}-' "
             f"| where Stream == 'stdout' and Log contains_cs '{mode}' | project Log | take 2"
         )
-        entries = azure("monitor", "log-analytics", "query", "--workspace", workspace["customerId"],
-                        "--analytics-query", query)
-        require(isinstance(entries, list) and len(entries) == 1, "FOLIO_AZURE_RESERVATION_LOG_NOT_UNIQUE")
+        while True:
+            entries = azure("monitor", "log-analytics", "query", "--workspace", workspace["customerId"],
+                            "--analytics-query", query)
+            require(isinstance(entries, list) and len(entries) <= 1, "FOLIO_AZURE_RESERVATION_LOG_NOT_UNIQUE")
+            if entries:
+                break
+            remaining = deadline - clock()
+            require(remaining > 0, "FOLIO_AZURE_RESERVATION_LOG_NOT_UNIQUE")
+            pause(min(10, remaining))
         raw = entries[0]["Log"].encode("utf-8")
         require(len(raw) <= handoff.RECEIPT_LIMIT, "FOLIO_AZURE_RESERVATION_LOG_TOO_LARGE")
         event = handoff.strict_json(raw)

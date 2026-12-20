@@ -107,6 +107,34 @@ class ReservationProviderTests(unittest.TestCase):
             with self.subTest(result=result), self.assertRaisesRegex(Refusal, reason):
                 self.check()
 
+    def test_delayed_ingestion_retries_empty_only_with_a_shared_deadline(self):
+        correct = self.results["reader"]
+        self.results["reader"] = []
+        elapsed = [0]
+
+        def pause(seconds):
+            elapsed[0] += seconds
+            self.results["reader"] = correct
+
+        with patch.object(observer, "azure_coordinates", return_value=("fixture", "fixture", self.sub)):
+            result = observer.check_provider_receipts(
+                {}, self.scopes, self.names, self.observations, self.digest, self.azure,
+                ingestion_wait_seconds=20, clock=lambda: elapsed[0], pause=pause,
+            )
+        self.assertEqual(result, self.names)
+        self.assertEqual(elapsed[0], 10)
+        self.assertEqual(self.log_queries, 3)
+
+        self.results["reader"] = []
+        elapsed[0] = 0
+        with patch.object(observer, "azure_coordinates", return_value=("fixture", "fixture", self.sub)):
+            with self.assertRaisesRegex(Refusal, "FOLIO_AZURE_RESERVATION_LOG_NOT_UNIQUE"):
+                observer.check_provider_receipts(
+                    {}, self.scopes, self.names, self.observations, self.digest, self.azure,
+                    ingestion_wait_seconds=20, clock=lambda: elapsed[0],
+                    pause=lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds),
+                )
+        self.assertEqual(elapsed[0], 20)
     def test_case_escaped_or_unrelated_execution_names_never_reach_logs(self):
         self.names["writer"] = "folio-proof-review-reserve-abc' | project Log"
         with self.assertRaisesRegex(Refusal, "UNEXPECTED_FOLIO_RESERVATION_EXECUTION"):

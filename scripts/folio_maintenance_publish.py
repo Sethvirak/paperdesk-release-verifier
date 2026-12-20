@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.error import URLError
 
 import folio_maintenance_handoff as handoff
+from folio_reservation_recovery import verify_terminal
 from folio_single_onedeploy import DIGEST, GUID, POSITIVE_INTEGER, active_deployment, approval_time, assert_ready, verify_site
 from verify_folio_pilot_azure import SHA, Refusal, require
 
@@ -117,7 +118,7 @@ def reservation_bytes(record):
     return json.dumps(record, sort_keys=True, separators=(",", ":")).encode("ascii")
 
 
-def verify_reservation(paths, env, *, historical_preflight=False):
+def verify_reservation(paths, env, *, historical_preflight=False, ingestion_wait_seconds=0):
     # The transfer must independently verify its fresh, separately signed writer
     # receipt before exchange of the publisher token. The original receipt is
     # still checked at the time of the authenticated reservation preflight.
@@ -182,7 +183,7 @@ def verify_reservation(paths, env, *, historical_preflight=False):
                     and written_at - preflight_at <= WRITER_MAX_AGE, "FOLIO_RESERVATION_PREFLIGHT_EXPIRED")
         receipt["azureExecutionsVerified"] = check_provider_receipts(
             env, {role: scopes[role] for role in executors}, executors, observations, read_digest,
-            preflight_sha256=preflight_digest,
+            preflight_sha256=preflight_digest, ingestion_wait_seconds=ingestion_wait_seconds,
         )
         handoff.require_readback(env, record["deploymentId"])
         now = handoff.utc_now()
@@ -298,7 +299,8 @@ def verify_signed_upload(paths, env, *, preflight=None):
         "preparedZipSha256": handoff_plan["preparedZipSha256"],
         "checkedAt": observed_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "expectedTransfer": {"type": "zip", "clean": False, "restart": False},
-        "reservationPath": reservation_path(release),
+        "reservationPath": verify_terminal(reservation_path(release), release["candidateSha"],
+                                           handoff_plan["preparedZipSha256"], handoff_plan["rollbackZipSha256"], env),
         "reservationHeaders": RESERVATION_HEADERS.copy(),
         "publishAuthorized": False,
     }

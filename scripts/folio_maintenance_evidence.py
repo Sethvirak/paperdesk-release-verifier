@@ -27,6 +27,7 @@ ARTIFACT_PREFIX = {"owner": "folio-owner-evidence", "reservation": "folio-reserv
                    "refresh": "folio-writer-refresh-evidence"}
 MAX_BUNDLE = 60000
 WAIT_SECONDS = 480
+RESERVATION_WAIT_SECONDS = 660
 
 
 def paired_run(env, run_id, github):
@@ -113,7 +114,7 @@ def find_submission(env, github, *, kind="owner"):
 
 def wait_for_submission(env, github=github_json, *, kind="owner", clock=time.monotonic, pause=time.sleep):
     review_source(env, ARCHIVED_OWNER_MODE)
-    deadline = clock() + WAIT_SECONDS
+    deadline = clock() + (RESERVATION_WAIT_SECONDS if kind == "reservation" else WAIT_SECONDS)
     while clock() < deadline:
         result = find_submission(env, github, kind=kind)
         if result is not None:

@@ -112,7 +112,8 @@ def publish(paths, env, *, check_only=False):
     require(paths.owner_evidence is not None and paths.verified_candidate is not None and paths.provider_scope is not None,
             "FOLIO_TRANSFER_NEEDS_SIGNED_AND_AZURE_EVIDENCE")
     require(paths.preflight is not None, "FOLIO_TRANSFER_NEEDS_GITHUB_PREFLIGHT")
-    receipt = verify_reservation(paths, context[4], historical_preflight=True)
+    receipt = verify_reservation(paths, context[4], historical_preflight=True,
+                                 ingestion_wait_seconds=180 if check_only else 0)
     require(receipt.get("azureExecutionsVerified") == {"writer": paths.writer_execution, "reader": paths.reader_execution},
             "FOLIO_TRANSFER_PROVIDER_EVIDENCE_MISSING")
     record, record_digest = handoff.read_document(paths.record)
@@ -123,6 +124,8 @@ def publish(paths, env, *, check_only=False):
             and handoff.handoff_digest(release) == record["handoffPlanSha256"], "FOLIO_TRANSFER_PLAN_CHANGED")
     migration = handoff.read_bound_receipt(paths.migration, release["migrationReceiptSha256"])
     if check_only:
+        require(handoff.utc_now() - handoff.approval_time(migration["committedAt"])
+                <= handoff.MIGRATION_EVIDENCE_MAX_AGE, "MIGRATION_RECEIPT_EXPIRED")
         return receipt
     require(getattr(paths, "writer_refresh", None) is not None
             and getattr(paths, "azure_executions", None) is not None, "FOLIO_TRANSFER_NEEDS_FRESH_SIGNED_WRITER")
