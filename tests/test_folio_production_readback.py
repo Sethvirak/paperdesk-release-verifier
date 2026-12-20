@@ -1,4 +1,5 @@
 import base64
+from datetime import timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -166,7 +167,7 @@ class ProductionReservationTests(unittest.TestCase):
     def test_stale_or_wrong_signed_preflight_never_reaches_azure(self):
         with patch.object(reader.handoff, "require_maintenance_origins") as hold:
             for overrides, reason in (
-                ({"checkedAt": "2026-01-01T12:01:59Z"}, "PRODUCTION_RESERVATION_PREFLIGHT_EXPIRED"),
+                ({"checkedAt": "2026-01-01T11:56:59Z"}, "PRODUCTION_RESERVATION_PREFLIGHT_EXPIRED"),
                 ({"activeDeploymentId": TENANT}, "PRODUCTION_RESERVATION_PREFLIGHT_MISMATCH"),
                 ({"maintenanceProbeAudience": "https://storage.azure.com/"}, "INVALID_FOLIO_MAINTENANCE_PROBE_AUDIENCE"),
             ):
@@ -174,6 +175,76 @@ class ProductionReservationTests(unittest.TestCase):
                     reader.reserve(*self.writer_inputs(**overrides), now=current_time, http=self.write_transport)
         hold.assert_not_called()
         self.assertEqual(self.token_fixture.token_calls, 0)
+
+    def test_record_can_be_signed_and_cold_started_before_fresh_live_hold(self):
+        # Reproduce the elapsed 3m10s from the failed production execution.
+        inputs = self.writer_inputs(checkedAt="2026-01-01T12:01:50Z")
+        now = [current_time()]
+        def complete_live_hold(_token):
+            now[0] += timedelta(seconds=45)
+        with patch.object(reader.handoff, "require_maintenance_origins", side_effect=complete_live_hold) as hold:
+            result = reader.reserve(*inputs, now=lambda: now[0], http=self.write_transport)
+        hold.assert_called_once()
+        self.assertEqual(self.requests, ["PUT"])
+        self.assertEqual(result["observation"]["status"], 201)
+        self.assertFalse(result["publishAuthorized"])
+
+    def test_stale_actual_live_hold_is_refused_even_with_current_reservation_preflight(self):
+        inputs = self.writer_inputs(checkedAt="2026-01-01T12:01:50Z")
+        now = [current_time()]
+        def delayed_live_hold(_token):
+            now[0] += timedelta(seconds=91)
+        with patch.object(reader.handoff, "require_maintenance_origins", side_effect=delayed_live_hold):
+            with self.assertRaisesRegex(reader.proof.Refusal, "PRODUCTION_RESERVATION_LIVE_HOLD_EXPIRED"):
+                reader.reserve(*inputs, now=lambda: now[0], http=self.write_transport)
+        self.assertEqual(self.requests, [])
+
+    def test_late_confirmed_create_retains_receipt_without_authorizing_upload(self):
+        inputs = self.writer_inputs(checkedAt="2026-01-01T11:57:05Z")
+        now = [current_time()]
+        def late_response(method, url, headers, body=None):
+            response = self.write_transport(method, url, headers, body)
+            if method == "PUT":
+                now[0] += timedelta(seconds=10)
+            return response
+        with patch.object(reader.handoff, "require_maintenance_origins"):
+            result = reader.reserve(*inputs, now=lambda: now[0], http=late_response)
+        self.assertEqual(self.requests, ["PUT"])
+        self.assertEqual(result["observation"]["observedAt"], "2026-01-01T12:05:10Z")
+        self.assertFalse(result["publishAuthorized"])
+
+    def test_read_only_inspection_accepts_only_exact_recovery_slot_and_provider_absence(self):
+        recovery_path = "folio-maintenance/used-slots/v1/" + "a" * 64 + ".json"
+        body = reader.reservation_bytes({**self.record, "path": recovery_path})
+        self.approved.update(phase=reader.INSPECT_PHASE, recordSha256=hashlib.sha256(body).hexdigest())
+        signed = self.sign(reader.INSPECT_PHASE)
+        response = [404, b"", {"x-ms-error-code": "BlobNotFound", "x-ms-request-id": self.response_id}]
+        def inspect_transport(method, url, headers, data=None):
+            if url.startswith(ENV["IDENTITY_ENDPOINT"] + "?"):
+                return self.token_fixture(method, url, headers, data)
+            self.assertEqual((method, url, data), ("GET", f"https://fictionalcontrol.blob.core.windows.net/{reader.proof.CONTAINER}/{recovery_path}", None))
+            self.assertNotIn("If-Match", headers)
+            self.requests.append(method)
+            return Response(response[0], url, response[1], response[2])
+        with patch.object(reader, "selected_path", return_value=recovery_path):
+            result = reader.inspect_recovery(*signed, body, ENV, now=current_time, http=inspect_transport)
+            self.assertEqual(result["state"], "absent")
+            self.assertFalse(result["publishAuthorized"])
+            response[:] = [200, body, {"ETag": '"0x1A"', "x-ms-request-id": self.response_id}]
+            self.assertEqual(reader.inspect_recovery(*signed, body, ENV, now=current_time, http=inspect_transport)["state"], "present-exact")
+            response[1] = b"different"
+            self.assertEqual(reader.inspect_recovery(*signed, body, ENV, now=current_time, http=inspect_transport)["state"], "present-different")
+            response[:] = [404, b"", {"x-ms-error-code": "ContainerNotFound", "x-ms-request-id": self.response_id}]
+            with self.assertRaisesRegex(reader.proof.Refusal, "ABSENCE_UNCONFIRMED"):
+                reader.inspect_recovery(*signed, body, ENV, now=current_time, http=inspect_transport)
+            response[0] = 403
+            with self.assertRaisesRegex(reader.proof.Refusal, "INSPECTION_UNCONFIRMED"):
+                reader.inspect_recovery(*signed, body, ENV, now=current_time, http=inspect_transport)
+        self.assertEqual(self.requests, ["GET"] * 5)
+        self.approved["recordSha256"] = hashlib.sha256(self.body).hexdigest()
+        with self.assertRaisesRegex(reader.proof.Refusal, "REQUIRES_RECOVERY_SLOT"):
+            reader.inspect_recovery(*self.sign(reader.INSPECT_PHASE), self.body, ENV, now=current_time, http=inspect_transport)
+        self.assertEqual(self.requests, ["GET"] * 5)
 
     def test_wrong_probe_identity_stops_before_the_storage_token(self):
         inputs = self.writer_inputs()
