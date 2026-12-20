@@ -190,6 +190,41 @@ class PublishPhaseTests(unittest.TestCase):
             gate.verify_phase("check-upload", self.upload_paths, {})
         self.readback.assert_not_called()
 
+    def test_transfer_rechecks_original_writer_at_the_exact_provider_bound_preflight(self):
+        paths = self.upload_paths
+        paths.owner_evidence = self.root / "owner"
+        paths.verified_candidate = self.root / "candidate"
+        env = {"FOLIO_MAINTENANCE_MODE": "review-archived-owner-phase",
+               gate.handoff.PROBE_AUDIENCE_ENV: "api://44444444-4444-4444-8444-444444444444",
+               "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "CONTROL_WORKFLOW_SHA": "f" * 40}
+        signed = {"phasePlanSha256": self.approval["upload"], "ownerApprovalSha256": "8" * 64}
+        with patch("folio_maintenance_owner_approval.verify_owner_phase", return_value=signed):
+            preflight, record, _ = gate.reservation_preflight(paths, env)
+            paths.preflight = self.write("preflight", preflight)
+            paths.record = self.write("record", gate.reservation_bytes(record))
+            created = {"schemaVersion": 1, "path": record["path"], "principalId": DEPLOYMENT,
+                       "requestId": HOLD_ID, "etag": '"0x0123"', "status": 201, "observedAt": "2026-01-01T12:23:00Z"}
+            observed = {**created, "principalId": OTHER_DEPLOYMENT, "status": 200,
+                        "requestId": "44444444-4444-4444-8444-444444444444", "observedAt": "2026-01-01T12:24:00Z"}
+            paths.created = self.write("created", created)
+            paths.observed = self.write("observed", observed)
+            paths.provider_scope = self.write("provider_scope", {"schemaVersion": 1, "writer": {}, "reader": {}})
+            paths.writer_execution, paths.reader_execution = "writer-job", "reader-job"
+            self.clock.return_value = NOW + timedelta(minutes=5)
+            with self.assertRaisesRegex(gate.Refusal, "WRITER_RECEIPT_EXPIRED"):
+                gate.verify_reservation(paths, env)
+            with patch("folio_maintenance_reservation_observer.check_provider_receipts",
+                       return_value={"writer": paths.writer_execution, "reader": paths.reader_execution}) as provider:
+                receipt = gate.verify_reservation(paths, env, historical_preflight=True)
+                self.assertFalse(receipt["publishAuthorized"])
+                self.assertEqual(provider.call_args.kwargs["preflight_sha256"], digest(paths.preflight.read_bytes()))
+                self.write("preflight", {**preflight, "ownerApprovalSha256": "9" * 64})
+                with self.assertRaisesRegex(gate.Refusal, "PREFLIGHT_MISMATCH"):
+                    gate.verify_reservation(paths, env, historical_preflight=True)
+                self.write("preflight", {**preflight, "checkedAt": "2026-01-01T12:24:00Z"})
+                with self.assertRaisesRegex(gate.Refusal, "WRITER_RECEIPT_EXPIRED"):
+                    gate.verify_reservation(paths, env, historical_preflight=True)
+
     def test_activation_needs_separate_approval_then_reads_new_deployment_in_maintenance(self):
         self.write("approval", {**self.approval, "activation": None})
         with self.assertRaisesRegex(gate.Refusal, "PHASE_APPROVAL_MISSING"):

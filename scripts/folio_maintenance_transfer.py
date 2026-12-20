@@ -16,6 +16,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 import folio_maintenance_handoff as handoff
 from folio_maintenance_publish import phase_digest, require_window, require_writer_hold, verify_reservation
+from folio_maintenance_writer_refresh import verify_for_transfer
 from folio_maintenance_publisher import ARCHIVED_OWNER_MODE, CALLER_WORKFLOW, WORKFLOW, review_source
 from folio_single_onedeploy import CALLER_ID, CALLER_REPO
 from verify_folio_pilot_azure import (
@@ -105,13 +106,13 @@ def send_once(token, source, length):
         connection.close()
 
 
-def publish(paths, env):
+def publish(paths, env, *, check_only=False):
     context = publisher_context(env)
     handoff.probe_audience(env.get(handoff.PROBE_AUDIENCE_ENV))
     require(paths.owner_evidence is not None and paths.verified_candidate is not None and paths.provider_scope is not None,
             "FOLIO_TRANSFER_NEEDS_SIGNED_AND_AZURE_EVIDENCE")
     require(paths.preflight is not None, "FOLIO_TRANSFER_NEEDS_GITHUB_PREFLIGHT")
-    receipt = verify_reservation(paths, context[4])
+    receipt = verify_reservation(paths, context[4], historical_preflight=True)
     require(receipt.get("azureExecutionsVerified") == {"writer": paths.writer_execution, "reader": paths.reader_execution},
             "FOLIO_TRANSFER_PROVIDER_EVIDENCE_MISSING")
     record, record_digest = handoff.read_document(paths.record)
@@ -120,14 +121,20 @@ def publish(paths, env):
     release, _ = handoff.read_document(paths.handoff)
     require(phase_digest("upload", phase) == record["phasePlanSha256"]
             and handoff.handoff_digest(release) == record["handoffPlanSha256"], "FOLIO_TRANSFER_PLAN_CHANGED")
-    writer = handoff.read_bound_receipt(paths.writer, phase["writerReceiptSha256"])
     migration = handoff.read_bound_receipt(paths.migration, release["migrationReceiptSha256"])
+    if check_only:
+        return receipt
+    require(getattr(paths, "writer_refresh", None) is not None
+            and getattr(paths, "azure_executions", None) is not None, "FOLIO_TRANSFER_NEEDS_FRESH_SIGNED_WRITER")
+    writer, earliest = verify_for_transfer(paths, context[4], phase, release, migration, record, handoff.utc_now())
 
     def require_fresh():
         now = handoff.utc_now()
         require_window(phase, now)
+        require(now - handoff.approval_time(migration["committedAt"]) <= handoff.MIGRATION_EVIDENCE_MAX_AGE,
+                "MIGRATION_RECEIPT_EXPIRED")
         require_writer_hold(phase, phase, release, migration, writer, record["deploymentId"],
-                            handoff.approval_time(phase["notBefore"]), now, fresh=True)
+                            earliest, now, fresh=True)
 
     require_fresh()
     handoff.require_bound_package(paths.candidate_zip, record["candidateZipSha256"])
@@ -154,8 +161,12 @@ def main():
     parser.add_argument("writer_execution")
     parser.add_argument("reader_execution")
     parser.add_argument("--preflight", type=Path, required=True)
+    parser.add_argument("--azure-executions", type=Path, required=True)
+    parser.add_argument("--writer-refresh", type=Path)
+    parser.add_argument("--check-reservation-only", action="store_true")
+    args = parser.parse_args()
     try:
-        print(json.dumps(publish(parser.parse_args(), os.environ), sort_keys=True))
+        print(json.dumps(publish(args, os.environ, check_only=args.check_reservation_only), sort_keys=True))
     except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError, URLError, subprocess.SubprocessError) as error:
         detail = str(error) if isinstance(error, Refusal) else type(error).__name__
         print(f"Folio transfer stopped: {detail}", file=sys.stderr)
