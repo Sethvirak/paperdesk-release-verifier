@@ -11,7 +11,8 @@ import time
 import folio_maintenance_handoff as handoff
 from folio_maintenance_candidate import github_json, RUN_ID
 from folio_maintenance_owner_approval import verify_owner_phase
-from folio_maintenance_publisher import ARCHIVED_OWNER_MODE, EVIDENCE_INTAKE_MODE, WORKFLOW, review_source
+from folio_maintenance_publisher import ARCHIVED_OWNER_MODE, EVIDENCE_INTAKE_MODE, WRITER_REFRESH_MODE, WORKFLOW, review_source
+from folio_maintenance_writer_refresh import FILES as REFRESH_FILES, verify_submission
 from folio_single_onedeploy import CALLER_ID, CALLER_REPO
 from verify_folio_pilot_azure import OWNER_ID, Refusal, require
 
@@ -22,7 +23,8 @@ FILE_NAMES = {
     "baseline.json", "migration.json", "rollback.json", "writer.json",
 }
 TRANSFER_FILES = {"reservation-record.json", "created.json", "observed.json", "azure-executions.json"}
-ARTIFACT_PREFIX = {"owner": "folio-owner-evidence", "reservation": "folio-reservation-evidence"}
+ARTIFACT_PREFIX = {"owner": "folio-owner-evidence", "reservation": "folio-reservation-evidence",
+                   "refresh": "folio-writer-refresh-evidence"}
 MAX_BUNDLE = 60000
 WAIT_SECONDS = 480
 
@@ -43,17 +45,18 @@ def paired_run(env, run_id, github):
     return run
 
 
-def target_context(env, run_id, github=github_json):
-    review_source(env, EVIDENCE_INTAKE_MODE)
+def target_context(env, run_id, github=github_json, *, mode=EVIDENCE_INTAKE_MODE):
+    review_source(env, mode)
     run = paired_run(env, run_id, github)
     require(run["status"] in {"queued", "in_progress", "waiting"}, "FOLIO_EVIDENCE_TARGET_NOT_WAITING")
     return {**env, "FOLIO_MAINTENANCE_MODE": ARCHIVED_OWNER_MODE, "GITHUB_RUN_ID": run_id}
 
 
-def unpack(encoded):
+def unpack(encoded, *, refresh=False):
     require(isinstance(encoded, str) and 0 < len(encoded) <= MAX_BUNDLE, "INVALID_FOLIO_EVIDENCE_SIZE")
     files = handoff.strict_json(base64.b64decode(encoded, validate=True))
-    require(isinstance(files, dict) and set(files) in (FILE_NAMES, FILE_NAMES | TRANSFER_FILES),
+    expected = (REFRESH_FILES,) if refresh else (FILE_NAMES, FILE_NAMES | TRANSFER_FILES)
+    require(isinstance(files, dict) and set(files) in expected,
             "INVALID_FOLIO_EVIDENCE_FILES")
     result = {}
     for name, contents in files.items():
@@ -64,18 +67,21 @@ def unpack(encoded):
     return result
 
 
-def stage(env, directory, candidate_directory, github=github_json):
+def stage(env, directory, candidate_directory, github=github_json, *, refresh=False):
     event_file = Path(env["GITHUB_EVENT_PATH"])
     with event_file.open("rb") as source:
         data = source.read(262145)
     require(len(data) <= 262144, "INVALID_FOLIO_EVIDENCE_EVENT_SIZE")
     inputs = handoff.strict_json(data)["inputs"]
     target = inputs["owner_evidence_target_run"]
-    context = target_context(env, target, github)
-    files = unpack(inputs["owner_evidence_bundle"])
+    context = target_context(env, target, github, mode=WRITER_REFRESH_MODE if refresh else EVIDENCE_INTAKE_MODE)
+    files = unpack(inputs["owner_evidence_bundle"], refresh=refresh)
     directory.mkdir()
     for name, raw in files.items():
         (directory / name).write_bytes(raw)
+    if refresh:
+        verify_submission(directory, context, handoff.utc_now())
+        return f"{ARTIFACT_PREFIX['refresh']}-{target}"
     verify_owner_phase("upload", directory, context, candidate_directory)
     release, _ = handoff.read_document(directory / "handoff.json")
     phase, _ = handoff.read_document(directory / "phase.json")
@@ -118,10 +124,13 @@ def wait_for_submission(env, github=github_json, *, kind="owner", clock=time.mon
 
 def main():
     try:
-        if sys.argv[1:] in (["await"], ["await-reservation"]):
-            kind = "reservation" if sys.argv[1] == "await-reservation" else "owner"
+        if sys.argv[1:] in (["await"], ["await-reservation"], ["await-writer-refresh"]):
+            kind = {"await": "owner", "await-reservation": "reservation", "await-writer-refresh": "refresh"}[sys.argv[1]]
             producer, artifact = wait_for_submission(os.environ, kind=kind)
             values = {"producer_run_id": producer, "artifact_id": artifact}
+        elif len(sys.argv) == 3 and sys.argv[1] == "stage-writer-refresh":
+            artifact = stage(os.environ, Path(sys.argv[2]), None, refresh=True)
+            values = {"artifact_name": artifact}
         else:
             require(len(sys.argv) == 3, "EXPECTED_FOLIO_EVIDENCE_DIRECTORIES")
             artifact = stage(os.environ, Path(sys.argv[1]), Path(sys.argv[2]))

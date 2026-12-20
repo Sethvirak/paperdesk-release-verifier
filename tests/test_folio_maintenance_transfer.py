@@ -115,7 +115,8 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             paths = SimpleNamespace(owner_evidence=root, verified_candidate=root, provider_scope=root / "scope",
-                                    writer_execution="writer", reader_execution="reader", preflight=root / "preflight")
+                                    writer_execution="writer", reader_execution="reader", preflight=root / "preflight",
+                                    writer_refresh=root / "refresh", azure_executions=root / "executions")
             for name, contents in {"plan": phase, "handoff": release, "writer": held, "migration": migration,
                                    "record": record, "candidate_zip": package}.items():
                 path = root / ("verified.zip" if name == "candidate_zip" else f"{name}.json")
@@ -131,15 +132,29 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
                 return 202
 
             with patch.object(transfer, "verify_reservation", return_value=receipt), \
+                 patch.object(transfer, "verify_for_transfer",
+                              return_value=(held, transfer.handoff.approval_time(phase["notBefore"]))) as refresh, \
                  patch.object(transfer.handoff, "utc_now", return_value=NOW), \
                  patch.object(transfer.handoff, "require_readback") as hold, \
                  patch.object(transfer, "require_writer_site") as site, \
                  patch.object(transfer, "publisher_bearer", return_value="fixture-token") as bearer, \
                  patch.object(transfer, "send_once", side_effect=submitted) as send:
+                self.assertEqual(transfer.publish(paths, self.env, check_only=True), receipt)
+                refresh.assert_not_called()
+                bearer.assert_not_called()
+                send.assert_not_called()
+                refresh.side_effect = Refusal("WRITER_RECEIPT_EXPIRED")
+                with self.assertRaisesRegex(Refusal, "WRITER_RECEIPT_EXPIRED"):
+                    transfer.publish(paths, self.env)
+                bearer.assert_not_called()
+                send.assert_not_called()
+                refresh.reset_mock()
+                refresh.side_effect = None
                 result = transfer.publish(paths, self.env)
             self.assertEqual(result["status"], "FOLIO_TRANSFER_SUBMITTED_AWAITING_INDEPENDENT_READBACK")
             self.assertEqual(result["candidateSha"], TARGET)
             bearer.assert_called_once()
+            refresh.assert_called_once()
             hold.assert_called_once_with(self.env, DEPLOYMENT)
             site.assert_called_once_with("fixture-token", self.env["FOLIO_PILOT_AZURE_SUBSCRIPTION_ID"], DEPLOYMENT)
             send.assert_called_once()

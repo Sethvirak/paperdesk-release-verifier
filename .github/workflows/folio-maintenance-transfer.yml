@@ -210,8 +210,8 @@ jobs:
 
       - *observer_login
 
-      - name: Verify Azure evidence and submit a single maintenance transfer
-        env:
+      - name: Verify Azure reservation before requesting a fresh writer receipt
+        env: &final_transfer_environment
           CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
           CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
           FOLIO_RESERVATION_PROVIDER_SCOPE: ${{ vars.FOLIO_MAINTENANCE_RESERVATION_PROVIDER_SCOPE }}
@@ -229,4 +229,38 @@ jobs:
             "$evidence/baseline.json" "$evidence/rollback.json" "$base/folio-onedeploy.zip" "$base/rollback.zip" \
             "$reserved/created.json" "$reserved/observed.json" "$reserved/reservation-record.json" \
             "$evidence" "$base/candidate" "$base/provider-scope.json" "$writer" "$reader" \
-            --preflight "$base/preflight/preflight.json"
+            --preflight "$base/preflight/preflight.json" --azure-executions "$reserved/azure-executions.json" \
+            --check-reservation-only
+
+      - name: Wait for fresh signed writer evidence after the verified reservation
+        id: writer_refresh
+        env:
+          CONTROL_WORKFLOW_REF: ${{ format('Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-publisher.yml@{0}', job.workflow_sha) }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/folio_maintenance_evidence.py await-writer-refresh
+
+      - name: Download the verified fresh writer submission
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ steps.writer_refresh.outputs.artifact_id }}
+          path: ${{ runner.temp }}/folio-transfer/writer-refresh
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.writer_refresh.outputs.producer_run_id }}
+
+      - name: Verify fresh evidence and submit one maintenance transfer
+        env: *final_transfer_environment
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/folio-transfer"
+          evidence="$base/evidence"
+          reserved="$base/reservation"
+          writer="$(jq -er '.writer' "$reserved/azure-executions.json")"
+          reader="$(jq -er '.reader' "$reserved/azure-executions.json")"
+          python3 -B scripts/folio_maintenance_transfer.py \
+            "$evidence/phase.json" "$evidence/handoff.json" "$evidence/migration.json" "$evidence/writer.json" \
+            "$evidence/baseline.json" "$evidence/rollback.json" "$base/folio-onedeploy.zip" "$base/rollback.zip" \
+            "$reserved/created.json" "$reserved/observed.json" "$reserved/reservation-record.json" \
+            "$evidence" "$base/candidate" "$base/provider-scope.json" "$writer" "$reader" \
+            --preflight "$base/preflight/preflight.json" --azure-executions "$reserved/azure-executions.json" \
+            --writer-refresh "$base/writer-refresh"

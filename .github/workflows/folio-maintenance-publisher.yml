@@ -187,6 +187,27 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Validate the fresh signed writer receipt for the waiting transfer
+        if: inputs.mode == 'submit-writer-refresh'
+        id: submit_refresh
+        env:
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/folio_maintenance_evidence.py stage-writer-refresh \
+            "$RUNNER_TEMP/folio-submitted-writer-refresh"
+
+      - name: Save the exact fresh signed writer evidence
+        if: inputs.mode == 'submit-writer-refresh'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ steps.submit_refresh.outputs.artifact_name }}
+          path: ${{ runner.temp }}/folio-submitted-writer-refresh
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
     if: ${{ false }}
     needs: review

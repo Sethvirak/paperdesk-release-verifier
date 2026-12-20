@@ -117,8 +117,22 @@ def reservation_bytes(record):
     return json.dumps(record, sort_keys=True, separators=(",", ":")).encode("ascii")
 
 
-def verify_reservation(paths, env):
-    record, plan = checked_reservation(paths, env)
+def verify_reservation(paths, env, *, historical_preflight=False):
+    # The transfer must independently verify its fresh, separately signed writer
+    # receipt before exchange of the publisher token. The original receipt is
+    # still checked at the time of the authenticated reservation preflight.
+    if historical_preflight:
+        require(getattr(paths, "owner_evidence", None) is not None
+                and getattr(paths, "provider_scope", None) is not None
+                and getattr(paths, "preflight", None) is not None,
+                "FOLIO_TRANSFER_NEEDS_GITHUB_PREFLIGHT")
+        preflight, _ = handoff.read_document(paths.preflight)
+        upload = verify_signed_upload(paths, env, preflight=preflight)
+        handoff_plan, _ = handoff.read_document(paths.handoff)
+        record = reservation_record(upload, handoff_plan, env)
+        plan, _ = handoff.read_document(paths.plan)
+    else:
+        record, plan = checked_reservation(paths, env)
     created, _ = handoff.read_document(paths.created)
     observed, _ = handoff.read_document(paths.observed)
     for observation, status in ((created, 201), (observed, 200)):
@@ -173,9 +187,10 @@ def verify_reservation(paths, env):
         handoff.require_readback(env, record["deploymentId"])
         now = handoff.utc_now()
         require_window(plan, now)
-        writer = handoff.read_bound_receipt(paths.writer, plan["writerReceiptSha256"])
-        require(timedelta(0) <= now - approval_time(writer["observedAt"]) <= WRITER_MAX_AGE,
-                "WRITER_RECEIPT_EXPIRED")
+        if not historical_preflight:
+            writer = handoff.read_bound_receipt(paths.writer, plan["writerReceiptSha256"])
+            require(timedelta(0) <= now - approval_time(writer["observedAt"]) <= WRITER_MAX_AGE,
+                    "WRITER_RECEIPT_EXPIRED")
     return receipt
 
 
@@ -234,7 +249,7 @@ def require_runtime_readback(env, deployment, candidate, startup_digest):
     require_identity()
 
 
-def verify_signed_upload(paths, env):
+def verify_signed_upload(paths, env, *, preflight=None):
     # Imported here because owner verification reuses the phase helpers in this module.
     from folio_maintenance_owner_approval import verify_owner_phase
     from folio_maintenance_publisher import ARCHIVED_OWNER_MODE
@@ -259,7 +274,11 @@ def verify_signed_upload(paths, env):
     def require_live_evidence(now):
         require_window(plan, now)
         handoff.require_receipts(handoff_plan, baseline, migration, rollback, now)
-        require_writer_hold(plan, plan, handoff_plan, migration, writer, deployment, earliest, now, fresh=True)
+        writer_at = now
+        if preflight is not None:
+            writer_at = approval_time(preflight["checkedAt"])
+            require(earliest <= writer_at <= now, "INVALID_FOLIO_PREFLIGHT_TIME")
+        require_writer_hold(plan, plan, handoff_plan, migration, writer, deployment, earliest, writer_at, fresh=True)
 
     require_live_evidence(handoff.utc_now())
     handoff.require_bound_package(paths.candidate_zip, handoff_plan["preparedZipSha256"])
@@ -268,7 +287,7 @@ def verify_signed_upload(paths, env):
     handoff.require_readback(env, deployment)
     observed_at = handoff.utc_now()
     require_live_evidence(observed_at)
-    return {
+    result = {
         "operation": "check-upload",
         "phasePlanSha256": digest,
         "handoffPlanSha256": plan["handoffPlanSha256"],
@@ -283,6 +302,10 @@ def verify_signed_upload(paths, env):
         "reservationHeaders": RESERVATION_HEADERS.copy(),
         "publishAuthorized": False,
     }
+    if preflight is not None:
+        require(preflight == {**result, "checkedAt": preflight["checkedAt"]},
+                "FOLIO_RESERVATION_PREFLIGHT_MISMATCH")
+    return result
 
 
 def verify_phase(operation, paths, env):

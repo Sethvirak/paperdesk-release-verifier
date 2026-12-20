@@ -81,6 +81,28 @@ class EvidenceIntakeTests(unittest.TestCase):
                 self.assertEqual(result, f"folio-{kind}-evidence-20")
                 self.assertEqual({path.name for path in directory.iterdir()}, names)
 
+    def test_refresh_intake_is_separate_from_candidate_and_reservation_submissions(self):
+        files = dict.fromkeys(intake.REFRESH_FILES, "e30=")
+        bundle = base64.b64encode(json.dumps(files).encode()).decode()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            event = root / "event.json"
+            event.write_text(json.dumps({"inputs": {"owner_evidence_target_run": "20",
+                                                    "owner_evidence_bundle": bundle}}), encoding="utf-8")
+            env = {**self.context, "GITHUB_EVENT_PATH": str(event),
+                   "FOLIO_MAINTENANCE_MODE": intake.WRITER_REFRESH_MODE}
+            with patch.object(intake, "verify_submission") as verify, \
+                 patch.object(intake, "verify_owner_phase") as candidate:
+                result = intake.stage(env, root / "refresh", None, lambda _: self.target, refresh=True)
+            self.assertEqual(result, "folio-writer-refresh-evidence-20")
+            verify.assert_called_once()
+            candidate.assert_not_called()
+            with self.assertRaisesRegex(intake.Refusal, "INVALID_FOLIO_EVIDENCE_FILES"):
+                intake.unpack(bundle)
+            with self.assertRaisesRegex(intake.Refusal, "INVALID_FOLIO_EVIDENCE_FILES"):
+                intake.unpack(base64.b64encode(json.dumps(dict.fromkeys(intake.FILE_NAMES, "e30=")).encode()).decode(),
+                              refresh=True)
+
     def test_resolver_accepts_only_one_successful_pinned_submission(self):
         env = {**self.context, "FOLIO_MAINTENANCE_MODE": publisher.ARCHIVED_OWNER_MODE}
         artifact = {"name": "folio-owner-evidence-19", "expired": False, "id": 44, "workflow_run": {"id": 20}}

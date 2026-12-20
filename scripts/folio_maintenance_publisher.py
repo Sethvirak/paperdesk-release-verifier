@@ -16,6 +16,7 @@ CALLER_WORKFLOW = f"{CALLER_REPO}/.github/workflows/folio-maintenance-upload.yml
 WORKFLOW = "Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-publisher.yml"
 ARCHIVED_OWNER_MODE = "review-archived-owner-phase"
 EVIDENCE_INTAKE_MODE = "submit-owner-evidence"
+WRITER_REFRESH_MODE = "submit-writer-refresh"
 CLOSED_RECORDS = {
     HANDOFF_APPROVAL: {"schemaVersion": 1, "approval": None},
     PHASE_APPROVAL: {"schemaVersion": 1, "upload": None, "activation": None},
@@ -23,7 +24,8 @@ CLOSED_RECORDS = {
 }
 
 def review_source(env, mode="review"):
-    require(mode in {"review", "review-owner-phase", "review-candidate", ARCHIVED_OWNER_MODE, EVIDENCE_INTAKE_MODE},
+    require(mode in {"review", "review-owner-phase", "review-candidate", ARCHIVED_OWNER_MODE, EVIDENCE_INTAKE_MODE,
+                     WRITER_REFRESH_MODE},
             "INVALID_MAINTENANCE_REVIEW_MODE")
     expected_context = {
         "GITHUB_REPOSITORY": CALLER_REPO,
