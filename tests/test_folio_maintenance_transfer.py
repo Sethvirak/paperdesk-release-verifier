@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from test_folio_maintenance_publisher import CONTEXT
-from test_folio_maintenance_handoff import DEPLOYMENT, NOW, TARGET, digest, evidence, serialized
+from test_folio_maintenance_handoff import DEPLOYMENT, OTHER_DEPLOYMENT, NOW, TARGET, digest, evidence, serialized
 import folio_maintenance_transfer as transfer
 from verify_folio_pilot_azure import Refusal
 
@@ -92,22 +92,21 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
         self.assertIn("needs.review.outputs.owner_phase_verified == 'true'", publish)
 
     def test_one_post_to_exact_kudu_host_for_each_transport_attempt(self):
-        for status in (202, 403, 503):
+        for status in (200, 202, 403, 503):
             with self.subTest(status=status), patch.object(transfer, "HTTPSConnection") as dial:
                 connection = dial.return_value
                 connection.getresponse.return_value.status = status
+                connection.getresponse.return_value.getheader.return_value = OTHER_DEPLOYMENT
                 archive = io.BytesIO(b"fixture zip")
-                if status == 202:
-                    self.assertEqual(transfer.send_once("fixture-token", archive, 11), 202)
-                else:
-                    with self.assertRaisesRegex(Refusal, "FOLIO_TRANSFER_RESPONSE_UNCONFIRMED"):
-                        transfer.send_once("fixture-token", archive, 11)
+                self.assertEqual(transfer.send_once("fixture-token", archive, 11), (status, OTHER_DEPLOYMENT))
+                connection.getresponse.return_value.getheader.assert_called_once_with("SCM-DEPLOYMENT-ID")
                 dial.assert_called_once_with(
                     "paperdesk-folio-pilot-sea-202611-d8d4g2bzf3deakef.scm.southeastasia-01.azurewebsites.net",
                     timeout=1200,
                 )
                 connection.request.assert_called_once_with(
-                    "POST", "/api/publish?type=zip&clean=false&restart=false", body=archive,
+                    "POST", "/api/publish?type=zip&clean=false&restart=false&async=true&trackDeploymentProgress=true",
+                    body=archive,
                     headers={"Authorization": "Bearer fixture-token", "Content-Type": "application/zip",
                              "Content-Length": "11"},
                 )
@@ -133,7 +132,8 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
             root = Path(directory)
             paths = SimpleNamespace(owner_evidence=root, verified_candidate=root, provider_scope=root / "scope",
                                     writer_execution="writer", reader_execution="reader", preflight=root / "preflight",
-                                    writer_refresh=root / "refresh", azure_executions=root / "executions")
+                                    writer_refresh=root / "refresh", azure_executions=root / "executions",
+                                    rollback_zip=root / "rollback.zip", report_dir=root / "observation")
             for name, contents in {"plan": phase, "handoff": release, "writer": held, "migration": migration,
                                    "record": record, "candidate_zip": package}.items():
                 path = root / ("verified.zip" if name == "candidate_zip" else f"{name}.json")
@@ -146,14 +146,16 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
                 self.assertEqual(token, "fixture-token")
                 self.assertEqual(archive.read(), package)
                 self.assertEqual(length, len(package))
-                return 202
+                return 202, None
 
-            with patch.object(transfer, "verify_reservation", return_value=receipt), \
+            with patch("builtins.print"), patch.object(transfer, "verify_reservation", return_value=receipt), \
                  patch.object(transfer, "verify_for_transfer",
                               return_value=(held, transfer.handoff.approval_time(phase["notBefore"]))) as refresh, \
                  patch.object(transfer.handoff, "utc_now", return_value=NOW), \
                  patch.object(transfer.handoff, "require_readback") as hold, \
-                 patch.object(transfer, "require_writer_site") as site, \
+                 patch.object(transfer, "require_writer_site", return_value={DEPLOYMENT}) as site, \
+                 patch.object(transfer.inventory, "compare", return_value=(None, {})), \
+                 patch.object(transfer, "reconcile", return_value=OTHER_DEPLOYMENT) as observe, \
                  patch.object(transfer, "publisher_bearer", return_value="fixture-token") as bearer, \
                  patch.object(transfer, "send_once", side_effect=submitted) as send:
                 self.assertEqual(transfer.publish(paths, self.env, check_only=True), receipt)
@@ -168,10 +170,26 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
                 refresh.reset_mock()
                 refresh.side_effect = None
                 result = transfer.publish(paths, self.env)
-            self.assertEqual(result["status"], "FOLIO_TRANSFER_SUBMITTED_AWAITING_INDEPENDENT_READBACK")
+                observe.assert_called_once()
+                send.assert_called_once()
+                bearer.assert_called_once()
+                refresh.assert_called_once()
+                hold.assert_called_once_with(self.env, DEPLOYMENT)
+                site.assert_called_once_with("fixture-token", self.env["FOLIO_PILOT_AZURE_SUBSCRIPTION_ID"], DEPLOYMENT)
+                for i, outcome in enumerate([TimeoutError("sensitive"), (504, None), (403, None)]):
+                    paths.report_dir = root / str(i)
+                    send.reset_mock()
+                    observe.reset_mock()
+                    send.side_effect = [outcome]
+                    with self.assertRaisesRegex(Refusal, "TRANSFER_RESPONSE_UNCONFIRMED"):
+                        transfer.publish(paths, self.env)
+                    send.assert_called_once()
+                    self.assertEqual(observe.call_count, int(i != 2))
+                    raw = (paths.report_dir / "transfer.json").read_text()
+                    self.assertNotIn("fixture-token", raw)
+                    self.assertNotIn("sensitive", raw)
+                    self.assertIn("RECONCILIATION_REQUIRED", raw)
+            self.assertEqual(result["status"], "FOLIO_PROVIDER_COMPLETE_AWAITING_INDEPENDENT_INVENTORY")
             self.assertEqual(result["candidateSha"], TARGET)
-            bearer.assert_called_once()
-            refresh.assert_called_once()
-            hold.assert_called_once_with(self.env, DEPLOYMENT)
-            site.assert_called_once_with("fixture-token", self.env["FOLIO_PILOT_AZURE_SUBSCRIPTION_ID"], DEPLOYMENT)
-            send.assert_called_once()
+            self.assertFalse(result["activationAuthorized"])
+            self.assertFalse(result["retryAuthorized"])
