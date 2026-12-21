@@ -77,15 +77,28 @@ def exact_document(value, keys, error):
             and type(value.get("schemaVersion")) is int and value["schemaVersion"] == 1, error)
 
 
+def unchanged(plan):
+    return isinstance(plan, dict) and plan.get("schemaMode") == "unchanged"
+
+
+def schema_time(plan, receipt):
+    return approval_time(receipt["verifiedAt" if unchanged(plan) else "committedAt"])
+
+
 def handoff_digest(plan):
-    exact_document(plan, PLAN_KEYS, "INVALID_MAINTENANCE_PLAN")
+    keys = PLAN_KEYS | {"schemaMode"} if unchanged(plan) else PLAN_KEYS
+    exact_document(plan, keys, "INVALID_MAINTENANCE_PLAN")
     release = plan["releasePlan"]
     approval_digest(release)
     require(release["operation"] == "deploy", "MAINTENANCE_HANDOFF_REQUIRES_FORWARD_PLAN")
     require(all(isinstance(plan[key], str) and DIGEST.fullmatch(plan[key])
                 for key in PLAN_KEYS if key.endswith("Sha256")), "INVALID_MAINTENANCE_DIGEST")
-    require(plan["beforeSchemaContractSha256"] != plan["afterSchemaContractSha256"],
-            "MAINTENANCE_PLAN_REQUIRES_SCHEMA_TRANSITION")
+    if unchanged(plan):
+        require(plan["beforeSchemaContractSha256"] == plan["afterSchemaContractSha256"]
+                and release["sourceRunAttempt"] == "1", "INVALID_UNCHANGED_SCHEMA_SCOPE")
+    else:
+        require(plan["beforeSchemaContractSha256"] != plan["afterSchemaContractSha256"],
+                "MAINTENANCE_PLAN_REQUIRES_SCHEMA_TRANSITION")
     for candidate_digest in (release["archiveSha256"], plan["preparedZipSha256"]):
         require(plan["rollbackZipSha256"] != candidate_digest, "ROLLBACK_PACKAGE_MUST_BE_DISTINCT")
     require(approval_time(release["expiresAt"]) - approval_time(release["notBefore"]) <= APPROVAL_MAX_WINDOW,
@@ -96,6 +109,7 @@ def handoff_digest(plan):
 
 def require_maintenance_approval(plan, approval, now):
     exact_document(approval, {"schemaVersion", "approval"}, "INVALID_MAINTENANCE_APPROVAL_RECORD")
+    require(not unchanged(plan), "UNCHANGED_SCHEMA_REQUIRES_SIGNED_UPLOAD")
     record = approval["approval"]
     require(record is not None, "MAINTENANCE_APPROVAL_MISSING")
     require(isinstance(record, dict) and set(record) == {"planSha256"}
@@ -118,7 +132,26 @@ def read_bound_receipt(path, expected_sha256):
 def require_receipts(plan, baseline, migration, rollback, now):
     release = plan["releasePlan"]
     exact_document(baseline, BASELINE_KEYS, "INVALID_READY_BASELINE_RECEIPT")
-    exact_document(migration, MIGRATION_KEYS, "INVALID_MIGRATION_RECEIPT")
+    if unchanged(plan):
+        handoff_digest(plan)
+        keys = (MIGRATION_KEYS - {"committedAt"}) | {
+            "verifiedAt", "readOnly", "probeConnectionClosed", "observations",
+        }
+        exact_document(migration, keys, "INVALID_UNCHANGED_SCHEMA_RECEIPT")
+        require(migration["readOnly"] is True and migration["probeConnectionClosed"] is True,
+                "READ_ONLY_SCHEMA_WITNESS_REQUIRED")
+        samples = migration["observations"]
+        require(isinstance(samples, list) and len(samples) == 2, "TWO_SCHEMA_OBSERVATIONS_REQUIRED")
+        for sample in samples:
+            require(isinstance(sample, dict) and set(sample) == {"at", "otherClientSessions", "runtimeSessions"}
+                    and all(type(sample[k]) is int and sample[k] == 0
+                            for k in ("otherClientSessions", "runtimeSessions")), "SCHEMA_PEERS_PRESENT")
+        first, last = [approval_time(sample["at"]) for sample in samples]
+        require(approval_time(migration["writersPausedSince"]) <= first < last
+                <= schema_time(plan, migration) <= first + timedelta(seconds=20),
+                "INVALID_SCHEMA_OBSERVATION_TIME")
+    else:
+        exact_document(migration, MIGRATION_KEYS, "INVALID_MIGRATION_RECEIPT")
     exact_document(rollback, RECOVERY_KEYS, "INVALID_ROLLBACK_ACCEPTANCE_RECEIPT")
     require(baseline["releaseSha"] == release["expectedLiveSha"]
             and baseline["deploymentId"] == release["expectedDeploymentId"]
@@ -131,7 +164,7 @@ def require_receipts(plan, baseline, migration, rollback, now):
         "planSha256": plan["migrationPlanSha256"],
         "beforeSchemaContractSha256": plan["beforeSchemaContractSha256"],
         "afterSchemaContractSha256": plan["afterSchemaContractSha256"],
-        "state": "committed",
+        "state": "verified-unchanged" if unchanged(plan) else "committed",
     }
     require(all(migration[key] == value for key, value in expected_migration.items()),
             "MIGRATION_RECEIPT_IDENTITY_MISMATCH")
@@ -145,11 +178,11 @@ def require_receipts(plan, baseline, migration, rollback, now):
 
     ready = approval_time(baseline["readyAt"])
     paused = approval_time(migration["writersPausedSince"])
-    committed = approval_time(migration["committedAt"])
+    checked = schema_time(plan, migration)
     require(approval_time(rollback["acceptedAt"]) <= paused, "ROLLBACK_ACCEPTED_AFTER_WRITERS_PAUSED")
-    require(approval_time(release["notBefore"]) <= ready <= paused <= committed <= now,
+    require(approval_time(release["notBefore"]) <= ready <= paused <= checked <= now,
             "INVALID_MAINTENANCE_EVIDENCE_ORDER")
-    require(now - committed <= MIGRATION_EVIDENCE_MAX_AGE, "MIGRATION_RECEIPT_EXPIRED")
+    require(now - checked <= MIGRATION_EVIDENCE_MAX_AGE, "MIGRATION_RECEIPT_EXPIRED")
 
 
 def probe_audience(value):
