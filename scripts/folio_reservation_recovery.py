@@ -11,9 +11,10 @@ from verify_folio_pilot_azure import OWNER_ID, require
 
 # Commitments to the private caller's independently reviewed original reservation.
 # No provider identifiers or private run metadata are published in this repository.
-ORIGINAL_SLOT_SHA256 = "181a14e58210a266988d80db160db988a0b482ed505bfce1fc868f1be76d13e0"
-RECOVERY_SCOPE_SHA256 = "aa2a56dc7bb38be45365687fc7a465611614a015967c52c9bf372b4bcc7247e3"
-RECOVERY_PROOF_SHA256 = "89fc1ed2a82e669ce3d17627af789ee5d8dc0771fbc963e614f9f942c67cf5c9"
+RETIRED_SLOT_SHA256 = "181a14e58210a266988d80db160db988a0b482ed505bfce1fc868f1be76d13e0"
+ORIGINAL_SLOT_SHA256 = "585d73244f3dc1310f243213936e4d2ce9cb3b4251132a984c9681e928ee2732"
+RECOVERY_SCOPE_SHA256 = "70f1b81d3da4e2c15494bac49d76e5a15fbc05e00f2cc8c22b56913453b41922"
+RECOVERY_PROOF_SHA256 = "5e90a774e72aef1e601762e8136d1491a277248e2d82c9f6cb754496d9f5b933"
 PROOF_PATH = ".github/folio-reservation-recovery.json"
 CALLER_PATH = ".github/workflows/folio-maintenance-upload.yml"
 PREFIX = "folio-maintenance/used-slots/v1/"
@@ -30,7 +31,9 @@ def digest(value):
 
 def selected_path(original, candidate, package, rollback):
     """The recovery path is invariant across all attempts for the exact consumed slot."""
-    if digest(original.encode("ascii")) != ORIGINAL_SLOT_SHA256:
+    slot = digest(original.encode("ascii"))
+    require(slot != RETIRED_SLOT_SHA256, "FOLIO_RESERVATION_RETIRED")
+    if slot != ORIGINAL_SLOT_SHA256:
         return original
     require(digest(canonical([original, candidate, package, rollback])) == RECOVERY_SCOPE_SHA256,
             "FOLIO_RESERVATION_RECOVERY_SCOPE_MISMATCH")

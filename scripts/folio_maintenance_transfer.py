@@ -149,8 +149,10 @@ def publish(paths, env, *, check_only=False):
     require(paths.owner_evidence is not None and paths.verified_candidate is not None and paths.provider_scope is not None,
             "FOLIO_TRANSFER_NEEDS_SIGNED_AND_AZURE_EVIDENCE")
     require(paths.preflight is not None, "FOLIO_TRANSFER_NEEDS_GITHUB_PREFLIGHT")
+    # Poll only for missing Azure logs before asking for the fresh writer observation.
+    # The final submission must find both records immediately and pass every freshness check.
     receipt = verify_reservation(paths, context[4], historical_preflight=True,
-                                 ingestion_wait_seconds=180 if check_only else 0)
+                                 ingestion_wait_seconds=600 if check_only else 0)
     require(receipt.get("azureExecutionsVerified") == {"writer": paths.writer_execution, "reader": paths.reader_execution},
             "FOLIO_TRANSFER_PROVIDER_EVIDENCE_MISSING")
     record, record_digest = handoff.read_document(paths.record)

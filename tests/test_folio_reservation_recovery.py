@@ -71,6 +71,11 @@ class TerminalReservationRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "RECOVERY_SCOPE_MISMATCH"):
             recovery.selected_path(self.primary, self.candidate, "9" * 64, self.rollback)
 
+    def test_previous_consumed_slot_cannot_fall_back_to_normal(self):
+        with patch.object(recovery, "RETIRED_SLOT_SHA256", recovery.digest(b"retired")):
+            with self.assertRaisesRegex(Refusal, "RESERVATION_RETIRED"):
+                recovery.selected_path("retired", self.candidate, self.package, self.rollback)
+
     def test_changed_or_nonterminal_run_and_upload_step_are_refused(self):
         original = copy.deepcopy(self.run_data)
         for changes in ({"run_attempt": 2}, {"status": "in_progress"}, {"conclusion": "success"},
