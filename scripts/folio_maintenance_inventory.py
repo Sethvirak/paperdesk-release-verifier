@@ -76,6 +76,29 @@ def package(path, digest, release):
         return Package(entries, directories, release, digest)
 
 
+def require_same_backend(candidate_path, rollback_path, plan):
+    """Compare actual server and SQL bytes in both bound ZIPs before reservation."""
+    release = plan["releasePlan"]
+
+    def backend(path, digest, revision):
+        pkg = package(path, digest, revision)
+        excluded = {MARKER, MANIFEST, "server/internal-manifests/package-input-manifest.json"}
+        names = {name for name in pkg.files if name not in excluded and
+                 (name.startswith(("server/", "scripts/migrations/")) or name.lower().endswith(".sql"))}
+        require("server/production-backend-server.js" in names
+                and any(name.startswith("server/database/") for name in names), "MISSING_BACKEND")
+        with zipfile.ZipFile(path) as archive:
+            for name in names:
+                with archive.open(name) as stream:
+                    require(hashlib.file_digest(stream, "sha256").hexdigest() == pkg.files[name],
+                            "BACKEND_MANIFEST_MISMATCH")
+        return {name: pkg.files[name] for name in names}
+
+    current = backend(rollback_path, plan["rollbackZipSha256"], release["expectedLiveSha"])
+    proposed = backend(candidate_path, plan["preparedZipSha256"], release["candidateSha"])
+    require(current == proposed, "UNCHANGED_SCHEMA_BACKEND_DIFFERS")
+
+
 def compare(candidate_path, rollback_path, plan):
     release = plan["releasePlan"]
     old = package(rollback_path, plan["rollbackZipSha256"], release["expectedLiveSha"])

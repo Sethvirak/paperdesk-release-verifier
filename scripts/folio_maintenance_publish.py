@@ -232,7 +232,7 @@ def require_writer_hold(plan, upload_plan, handoff_plan, migration, writer, depl
     require(all(writer[key] == value for key, value in expected.items()), "WRITER_HOLD_MISMATCH")
     require(type(writer["runtimeSessions"]) is int and writer["runtimeSessions"] == 0, "WRITERS_NOT_FENCED")
     observed = approval_time(writer["observedAt"])
-    require(approval_time(migration["committedAt"]) <= observed and earliest <= observed <= now
+    require(handoff.schema_time(handoff_plan, migration) <= observed and earliest <= observed <= now
             and observed < approval_time(plan["expiresAt"]), "INVALID_WRITER_RECEIPT_TIME")
     if fresh:
         require(now - observed <= WRITER_MAX_AGE, "WRITER_RECEIPT_EXPIRED")
@@ -285,6 +285,9 @@ def verify_signed_upload(paths, env, *, preflight=None):
         require_writer_hold(plan, plan, handoff_plan, migration, writer, deployment, earliest, writer_at, fresh=True)
 
     require_live_evidence(handoff.utc_now())
+    if handoff.unchanged(handoff_plan):
+        from folio_maintenance_inventory import require_same_backend
+        require_same_backend(paths.candidate_zip, paths.rollback_zip, handoff_plan)
     handoff.require_bound_package(paths.candidate_zip, handoff_plan["preparedZipSha256"])
     handoff.require_bound_package(paths.rollback_zip, handoff_plan["rollbackZipSha256"])
     audience = handoff.probe_audience(env.get(handoff.PROBE_AUDIENCE_ENV))

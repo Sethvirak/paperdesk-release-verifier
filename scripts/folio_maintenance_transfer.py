@@ -161,7 +161,7 @@ def publish(paths, env, *, check_only=False):
             and handoff.handoff_digest(release) == record["handoffPlanSha256"], "FOLIO_TRANSFER_PLAN_CHANGED")
     migration = handoff.read_bound_receipt(paths.migration, release["migrationReceiptSha256"])
     if check_only:
-        require(handoff.utc_now() - handoff.approval_time(migration["committedAt"])
+        require(handoff.utc_now() - handoff.schema_time(release, migration)
                 <= handoff.MIGRATION_EVIDENCE_MAX_AGE, "MIGRATION_RECEIPT_EXPIRED")
         return receipt
     require(getattr(paths, "writer_refresh", None) is not None
@@ -187,7 +187,7 @@ def publish(paths, env, *, check_only=False):
     def require_fresh():
         now = handoff.utc_now()
         require_window(phase, now)
-        require(now - handoff.approval_time(migration["committedAt"]) <= handoff.MIGRATION_EVIDENCE_MAX_AGE,
+        require(now - handoff.schema_time(release, migration) <= handoff.MIGRATION_EVIDENCE_MAX_AGE,
                 "MIGRATION_RECEIPT_EXPIRED")
         require_writer_hold(phase, phase, release, migration, writer, record["deploymentId"],
                             earliest, now, fresh=True)
