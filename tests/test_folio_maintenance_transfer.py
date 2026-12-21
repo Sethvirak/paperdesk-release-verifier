@@ -87,6 +87,12 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
                         preflight.index("folio_maintenance_publish.py prepare-reservation"))
         self.assertLess(preflight.index("Require the independent owner review before issuing a reservation"),
                         preflight.index("folio_maintenance_publish.py prepare-reservation"))
+        self.assertIn("rollback_digest: ${{ steps.bound_rollback.outputs.digest }}", preflight)
+        self.assertLess(preflight.index("folio_maintenance_publish.py prepare-reservation"),
+                        preflight.index("id: bound_rollback"))
+        self.assertIn("EXPECTED: ${{ needs.preflight.outputs.rollback_digest }}", publish)
+        self.assertLess(publish.index("*prepare_packages"), publish.index("sha256sum --check --status"))
+        self.assertLess(publish.index("sha256sum --check --status"), publish.index("await-reservation"))
         for output in ("owner_artifact_id", "owner_producer_run_id", "runtime_artifact_id", "receipt_artifact_id"):
             self.assertIn(f"needs.review.outputs.{output} == needs.preflight.outputs.{output}", publish)
         self.assertIn("needs.review.outputs.owner_phase_verified == 'true'", publish)

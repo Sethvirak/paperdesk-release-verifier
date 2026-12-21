@@ -52,6 +52,7 @@ jobs:
       contents: read
       id-token: write
     outputs:
+      rollback_digest: ${{ steps.bound_rollback.outputs.digest }}
       artifact_id: ${{ steps.preflight.outputs.artifact-id }}
       owner_artifact_id: ${{ steps.owner_evidence.outputs.artifact_id }}
       owner_producer_run_id: ${{ steps.owner_evidence.outputs.producer_run_id }}
@@ -183,6 +184,12 @@ jobs:
             "$evidence/baseline.json" "$evidence/rollback.json" "$base/folio-onedeploy.zip" "$base/rollback.zip" \
             "$base/preflight" --owner-evidence "$evidence" --verified-candidate "$base/candidate"
 
+      - name: Export the verified rollback digest
+        id: bound_rollback
+        run: |
+          set -euo pipefail
+          echo "digest=$(sha256sum "$RUNNER_TEMP/folio-transfer/rollback.zip" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Identify files unique to the previous release before reservation
         run: python3 -B scripts/folio_maintenance_inventory.py "$RUNNER_TEMP/folio-transfer"
 
@@ -247,6 +254,14 @@ jobs:
           run-id: ${{ needs.review.outputs.owner_producer_run_id }}
 
       - *prepare_packages
+
+      - name: Match publishing rollback bytes to signed preflight before reservation
+        env:
+          EXPECTED: ${{ needs.preflight.outputs.rollback_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED" "$RUNNER_TEMP/folio-transfer/rollback.zip" | sha256sum --check --status
 
       - name: Download the preflight from this run by its exact artifact ID
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6

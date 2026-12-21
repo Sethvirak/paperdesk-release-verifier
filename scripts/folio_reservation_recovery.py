@@ -14,7 +14,7 @@ from verify_folio_pilot_azure import OWNER_ID, require
 RETIRED_SLOT_SHA256 = "181a14e58210a266988d80db160db988a0b482ed505bfce1fc868f1be76d13e0"
 ORIGINAL_SLOT_SHA256 = "585d73244f3dc1310f243213936e4d2ce9cb3b4251132a984c9681e928ee2732"
 RECOVERY_SCOPE_SHA256 = "70f1b81d3da4e2c15494bac49d76e5a15fbc05e00f2cc8c22b56913453b41922"
-RECOVERY_PROOF_SHA256 = "5e90a774e72aef1e601762e8136d1491a277248e2d82c9f6cb754496d9f5b933"
+RECOVERY_PROOF_SHA256 = "38bbd77b4fc7d7810305cb2a49634b345d0acc43ba9411d4aa0b34efa7ab28a9"
 PROOF_PATH = ".github/folio-reservation-recovery.json"
 CALLER_PATH = ".github/workflows/folio-maintenance-upload.yml"
 PREFIX = "folio-maintenance/used-slots/v1/"
@@ -29,6 +29,10 @@ def digest(value):
     return hashlib.sha256(value).hexdigest()
 
 
+def prior_path(original):
+    return f"{PREFIX}{digest(canonical([DOMAIN, original]))}.json"
+
+
 def selected_path(original, candidate, package, rollback):
     """The recovery path is invariant across all attempts for the exact consumed slot."""
     slot = digest(original.encode("ascii"))
@@ -37,7 +41,7 @@ def selected_path(original, candidate, package, rollback):
         return original
     require(digest(canonical([original, candidate, package, rollback])) == RECOVERY_SCOPE_SHA256,
             "FOLIO_RESERVATION_RECOVERY_SCOPE_MISMATCH")
-    return f"{PREFIX}{digest(canonical([DOMAIN, original]))}.json"
+    return prior_path(prior_path(original))
 
 
 def verify_terminal(original, candidate, package, rollback, env, github=None):
@@ -58,7 +62,17 @@ def verify_terminal(original, candidate, package, rollback, env, github=None):
             "FOLIO_RESERVATION_RECOVERY_PROOF_MISSING")
     raw = base64.b64decode(source["content"].replace("\n", ""), validate=True)
     require(digest(raw) == RECOVERY_PROOF_SHA256, "FOLIO_RESERVATION_RECOVERY_PROOF_CHANGED")
-    proof = strict_json(raw)
+    chain = strict_json(raw)
+    require(set(chain) == {"schemaVersion", "initial", "recovery"} and chain["schemaVersion"] == 2,
+            "INVALID_FOLIO_RESERVATION_RECOVERY_CHAIN")
+    require(chain["initial"]["originalReservation"]["runId"] != chain["recovery"]["originalReservation"]["runId"],
+            "FOLIO_RESERVATION_RECOVERY_DUPLICATE_RUN")
+    for position, slot in (("initial", original), ("recovery", prior_path(original))):
+        check_prior(chain[position], slot, candidate, package, rollback, env, github, repo, position)
+    return path
+
+
+def check_prior(proof, original, candidate, package, rollback, env, github, repo, position):
     require(set(proof) == {"schemaVersion", "originalCallerSha", "originalReservation"}
             and proof["schemaVersion"] == 1, "INVALID_FOLIO_RESERVATION_RECOVERY_PROOF")
     record = proof["originalReservation"]
@@ -101,8 +115,15 @@ def verify_terminal(original, candidate, package, rollback, env, github=None):
         "Download the verified fresh writer submission": "skipped",
         "Verify fresh evidence and submit one maintenance transfer": "skipped",
     }
+    if position == "recovery":
+        expected_steps.update({
+            "Wait for the separate signed reservation evidence submission": "success",
+            "Download reservation evidence from the verified producer": "success",
+            "Bind the reservation to this run and the reviewed owner evidence": "success",
+            "Sign in as the separately scoped Azure observer": "success",
+            "Verify Azure reservation before requesting a fresh writer receipt": "failure",
+        })
     for name, conclusion in expected_steps.items():
         matching = [step for step in publish["steps"] if step["name"] == name]
         require(len(matching) == 1 and matching[0]["status"] == "completed"
                 and matching[0]["conclusion"] == conclusion, "FOLIO_RESERVATION_RECOVERY_UPLOAD_NOT_EXCLUDED")
-    return path
