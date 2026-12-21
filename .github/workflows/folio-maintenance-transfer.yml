@@ -183,6 +183,17 @@ jobs:
             "$evidence/baseline.json" "$evidence/rollback.json" "$base/folio-onedeploy.zip" "$base/rollback.zip" \
             "$base/preflight" --owner-evidence "$evidence" --verified-candidate "$base/candidate"
 
+      - name: Identify files unique to the previous release before reservation
+        run: python3 -B scripts/folio_maintenance_inventory.py "$RUNNER_TEMP/folio-transfer"
+
+      - name: Save the offline inventory forecast separately from signed evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v7
+        with:
+          name: folio-package-delta
+          path: ${{ runner.temp }}/folio-transfer/inventory/package-delta.json
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Save the read-only preflight and exact reservation record
         id: preflight
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v7
@@ -203,7 +214,8 @@ jobs:
           needs.review.outputs.receipt_artifact_id == needs.preflight.outputs.receipt_artifact_id }}
     needs: [review, preflight]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Includes 35 minutes of read-only observation after the single authorized POST.
+    timeout-minutes: 70
     environment: paperdesk-folio-maintenance-publish
     permissions:
       actions: read
@@ -312,6 +324,7 @@ jobs:
           run-id: ${{ steps.writer_refresh.outputs.producer_run_id }}
 
       - name: Verify fresh evidence and submit one maintenance transfer
+        id: transfer
         env: *final_transfer_environment
         run: |
           set -euo pipefail
@@ -326,4 +339,13 @@ jobs:
             "$reserved/created.json" "$reserved/observed.json" "$reserved/reservation-record.json" \
             "$evidence" "$base/candidate" "$base/provider-scope.json" "$writer" "$reader" \
             --preflight "$base/preflight/preflight.json" --azure-executions "$reserved/azure-executions.json" \
-            --writer-refresh "$base/writer-refresh"
+            --writer-refresh "$base/writer-refresh" --report-dir "$base/observation"
+
+      - name: Preserve provider receipts even when reconciliation is required
+        if: ${{ always() && steps.transfer.outcome != 'skipped' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v7
+        with:
+          name: folio-transfer-observation
+          path: ${{ runner.temp }}/folio-transfer/observation/*.json
+          if-no-files-found: warn
+          retention-days: 1

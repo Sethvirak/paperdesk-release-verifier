@@ -2,7 +2,7 @@
 
 import argparse
 import hashlib
-from http.client import HTTPSConnection
+from http.client import HTTPException, HTTPSConnection
 import json
 import os
 from pathlib import Path
@@ -10,11 +10,14 @@ import re
 import subprocess
 import sys
 import time
+import zipfile
 from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
 import folio_maintenance_handoff as handoff
+import folio_maintenance_inventory as inventory
+import folio_maintenance_monitor as monitor
 from folio_maintenance_publish import phase_digest, require_window, require_writer_hold, verify_reservation
 from folio_maintenance_writer_refresh import verify_for_transfer
 from folio_maintenance_publisher import ARCHIVED_OWNER_MODE, CALLER_WORKFLOW, WORKFLOW, review_source
@@ -28,7 +31,7 @@ from verify_folio_pilot_azure import (
 PUBLISH_ENVIRONMENT = "paperdesk-folio-maintenance-publish"
 TRANSFER_WORKFLOW = "Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-transfer.yml"
 SCM_HOST = DEFAULT_HOST.replace(".", ".scm.", 1)
-TRANSFER_PATH = "/api/publish?type=zip&clean=false&restart=false"
+TRANSFER_PATH = "/api/publish?type=zip&clean=false&restart=false&async=true&trackDeploymentProgress=true"
 
 
 def publisher_context(env):
@@ -78,6 +81,12 @@ def publisher_bearer(env, context):
     return bearer
 
 
+def deployment_list(token, subscription):
+    site = f"/subscriptions/{subscription}/resourceGroups/{GROUP}/providers/Microsoft.Web/sites/{APP}"
+    url = f"https://management.azure.com{site}/deployments?api-version=2026-03-15"
+    return handoff.strict_json(get(url, 1048576, {"Authorization": f"Bearer {token}", "Cache-Control": "no-cache"}))
+
+
 def require_writer_site(token, subscription, deployment):
     site = f"/subscriptions/{subscription}/resourceGroups/{GROUP}/providers/Microsoft.Web/sites/{APP}"
     origin = "https://management.azure.com"
@@ -86,11 +95,10 @@ def require_writer_site(token, subscription, deployment):
     properties = config["properties"]
     require(config["id"].lower() == site.lower() and properties["defaultHostName"] == DEFAULT_HOST
             and SCM_HOST in properties["enabledHostNames"], "UNEXPECTED_FOLIO_TRANSFER_SITE")
-    deployments = handoff.strict_json(get(f"{origin}{site}/deployments?api-version=2026-03-15", 1048576, headers))
-    require(not deployments.get("nextLink"), "FOLIO_TRANSFER_DEPLOYMENT_LIST_INCOMPLETE")
-    active = [entry["name"].rsplit("/", 1)[-1] for entry in deployments["value"]
-              if entry["properties"].get("active") is True]
-    require(active == [deployment], "FOLIO_TRANSFER_DEPLOYMENT_CHANGED")
+    rows = monitor.snapshot(deployment_list(token, subscription))
+    require(monitor.active_ids(rows) == {deployment} and rows[deployment]["status"] == 4
+            and all(row.get("complete") is True for row in rows.values()), "FOLIO_TRANSFER_DEPLOYMENT_CHANGED")
+    return set(rows)
 
 
 def send_once(token, source, length):
@@ -100,10 +108,39 @@ def send_once(token, source, length):
             "Authorization": f"Bearer {token}", "Content-Type": "application/zip", "Content-Length": str(length),
         })
         response = connection.getresponse()
-        require(response.status in {200, 202}, "FOLIO_TRANSFER_RESPONSE_UNCONFIRMED")
-        return response.status
+        # Never forward credentials to Location, which can also point at /latest.
+        tracking = response.getheader("SCM-DEPLOYMENT-ID") or ""
+        return response.status, tracking if GUID.fullmatch(tracking) else None
     finally:
         connection.close()
+
+
+def reconcile(token, subscription, before, env, submitted, save, package, delta, output):
+    ident = monitor.observe(lambda: deployment_list(token, subscription), before,
+                            delta["previousDeploymentId"], submitted, save)
+    headers = {"Authorization": f"Bearer {token}", "Cache-Control": "no-cache", "Accept-Encoding": "identity"}
+    scm = f"https://{SCM_HOST}/api"
+    def read(path, limit):
+        return monitor.retry_read(lambda: get(scm + path, limit, headers))
+
+    status = handoff.strict_json(read(f"/deployments/{ident}", 524288))
+    require(status["id"] == ident and status["status"] == 4 and status["active"] is True
+            and status["complete"] is True and status["deployer"] == "OneDeploy",
+            "FOLIO_KUDU_DEPLOYMENT_MISMATCH")
+    save(providerConfirmed=True, completedAt=monitor.timestamp(status["end_time"]).isoformat())
+    live = inventory.inspect_live(package, delta, lambda path, limit: read("/vfs/site/wwwroot/" + path, limit))
+    live.update(deploymentId=ident, candidateSha=package.release, candidateZipSha256=package.digest)
+    count = sum(len(live[key]) for key in ("previousOnlyFilesPresent", "previousOnlyDirectoriesPresent",
+                                           "unlistedCompressedPaths", "unknownPathDigests"))
+    inventory.report(output / "affected-directories.json", live,
+                     f"**OneDeploy** `{ident}` completed. **{count} extra entries** in affected directories. "
+                     "Keep maintenance active until independent full verification and startup approval.")
+    if count:
+        print("::warning::Review affected-directories.json before startup. No cleanup is authorized.", flush=True)
+    # The separately signed-in observer must still see this deployment under maintenance.
+    handoff.require_readback(env, ident)
+    save(maintenanceVerified=True, extraEntries=count)
+    return ident
 
 
 def publish(paths, env, *, check_only=False):
@@ -130,6 +167,22 @@ def publish(paths, env, *, check_only=False):
     require(getattr(paths, "writer_refresh", None) is not None
             and getattr(paths, "azure_executions", None) is not None, "FOLIO_TRANSFER_NEEDS_FRESH_SIGNED_WRITER")
     writer, earliest = verify_for_transfer(paths, context[4], phase, release, migration, record, handoff.utc_now())
+    package, delta = inventory.compare(paths.candidate_zip, paths.rollback_zip, release)
+    delta["previousDeploymentId"] = record["deploymentId"]
+    output = paths.report_dir
+    output.mkdir(exist_ok=False)
+    receipt_path = output / "transfer.json"
+    progress = dict(schemaVersion=1, runId=env["GITHUB_RUN_ID"], candidateSha=record["candidateSha"],
+                    candidateZipSha256=record["candidateZipSha256"], previousDeploymentId=record["deploymentId"],
+                    reservationSha256=record_digest, activationAuthorized=False, retryAuthorized=False)
+
+    def save(**changes):
+        progress.update(changes)
+        raw = json.dumps(progress, sort_keys=True)
+        temp = receipt_path.with_suffix(".tmp")
+        temp.write_text(raw, encoding="ascii")
+        temp.replace(receipt_path)
+        print(json.dumps(changes, sort_keys=True), flush=True)
 
     def require_fresh():
         now = handoff.utc_now()
@@ -149,11 +202,28 @@ def publish(paths, env, *, check_only=False):
         require_fresh()
         token = publisher_bearer(env, context)
         handoff.require_readback(env, record["deploymentId"])
-        require_writer_site(token, context[2], record["deploymentId"])
+        before = require_writer_site(token, context[2], record["deploymentId"])
+        submitted = handoff.utc_now()
+        save(status="FOLIO_SUBMISSION_INTENT", startedAt=submitted.isoformat())
         require_fresh()
-        status = send_once(token, archive, length)
-    return {"status": "FOLIO_TRANSFER_SUBMITTED_AWAITING_INDEPENDENT_READBACK",
-            "candidateSha": record["candidateSha"], "httpStatus": status}
+        try:
+            status, tracking = send_once(token, archive, length)
+        except (OSError, HTTPException):
+            status, tracking = None, None
+    accepted = status in (200, 202)
+    save(status="FOLIO_TRANSFER_ACCEPTED" if accepted else "FOLIO_TRANSFER_RESPONSE_UNCONFIRMED",
+         httpStatus=status, trackingId=tracking)
+    try:
+        require(accepted or status in (None, 408, 500, 502, 503, 504), "FOLIO_TRANSFER_RESPONSE_UNCONFIRMED")
+        ident = reconcile(token, context[2], before, env, submitted, save, package, delta, output)
+        require(accepted, "FOLIO_TRANSFER_RESPONSE_UNCONFIRMED")
+    except Exception as error:
+        code = str(error) if isinstance(error, Refusal) and re.fullmatch(r"[A-Z0-9_]+", str(error)) else type(error).__name__
+        save(status="FOLIO_TRANSFER_RECONCILIATION_REQUIRED", reason=code)
+        print("::error::Keep maintenance active. Review transfer.json. Do not resend the ZIP.", flush=True)
+        raise
+    save(status="FOLIO_PROVIDER_COMPLETE_AWAITING_INDEPENDENT_INVENTORY", deploymentId=ident)
+    return progress
 
 
 def main():
@@ -166,11 +236,15 @@ def main():
     parser.add_argument("--preflight", type=Path, required=True)
     parser.add_argument("--azure-executions", type=Path, required=True)
     parser.add_argument("--writer-refresh", type=Path)
+    parser.add_argument("--report-dir", type=Path)
     parser.add_argument("--check-reservation-only", action="store_true")
     args = parser.parse_args()
+    if not args.check_reservation_only and args.report_dir is None:
+        parser.error("--report-dir is required for a transfer")
     try:
         print(json.dumps(publish(args, os.environ, check_only=args.check_reservation_only), sort_keys=True))
-    except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError, URLError, subprocess.SubprocessError) as error:
+    except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException, zipfile.BadZipFile,
+            URLError, subprocess.SubprocessError) as error:
         detail = str(error) if isinstance(error, Refusal) else type(error).__name__
         print(f"Folio transfer stopped: {detail}", file=sys.stderr)
         return 1
