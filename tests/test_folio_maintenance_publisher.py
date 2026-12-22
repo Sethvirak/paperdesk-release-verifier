@@ -1,7 +1,9 @@
 """Folio maintenance publisher review rules, without provider activity."""
 
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -27,6 +29,20 @@ CONTEXT = {
     "CONTROL_WORKFLOW_SHA": FIXTURE_SHA,
     "FOLIO_MAINTENANCE_MODE": "review",
 }
+
+def closed_maintenance_approval_fixtures(test):
+    """Model a closed maintenance release without reading a live approval record."""
+    root = Path(test.enterContext(tempfile.TemporaryDirectory()))
+    records = {}
+    paths = {}
+    for source, expected in publisher.CLOSED_RECORDS.items():
+        fixture = root / source.name
+        fixture.write_text(json.dumps(expected), encoding="utf-8")
+        records[fixture] = expected
+        paths[source] = fixture
+    test.enterContext(patch.object(publisher, "CLOSED_RECORDS", records))
+    return paths
+
 
 class MaintenancePublisherReviewTests(unittest.TestCase):
     def test_valid_context_returns_review_only(self):
@@ -71,6 +87,20 @@ class MaintenancePublisherReviewTests(unittest.TestCase):
             with self.subTest(record=record.name), patch.object(publisher, "read_document", side_effect=read):
                 with self.assertRaisesRegex(Refusal, "MAINTENANCE_PUBLISHER_EXPECTS_CLOSED_APPROVALS"):
                     publisher.review_source(CONTEXT)
+
+    def test_active_one_deploy_record_refuses_maintenance_publisher(self):
+        paths = closed_maintenance_approval_fixtures(self)
+        active = {
+            "schemaVersion": 1,
+            "approval": {
+                "planSha256": "8" * 64,
+                "notBefore": "2026-12-22T09:29:01Z",
+                "expiresAt": "2026-12-22T13:29:01Z",
+            },
+        }
+        paths[publisher.RELEASE_APPROVAL].write_text(json.dumps(active), encoding="utf-8")
+        with self.assertRaisesRegex(Refusal, "MAINTENANCE_PUBLISHER_EXPECTS_CLOSED_APPROVALS"):
+            publisher.review_source(CONTEXT)
 
     def test_zip_transfer_uses_exact_target_with_no_clean_or_restart(self):
         package = Path("verified.zip")

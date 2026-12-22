@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_folio_maintenance_handoff import NOW, TARGET, evidence, serialized
-from test_folio_maintenance_publisher import CONTEXT
+from test_folio_maintenance_publisher import CONTEXT, closed_maintenance_approval_fixtures
 
 import folio_maintenance_owner_approval as owner
 from folio_maintenance_publish import phase_digest
@@ -23,6 +23,7 @@ class OwnerApprovalTests(unittest.TestCase):
                            capture_output=True, check=True, timeout=10)
 
     def setUp(self):
+        closed_maintenance_approval_fixtures(self)
         fixture = tempfile.TemporaryDirectory()
         self.addCleanup(fixture.cleanup)
         self.root = Path(fixture.name)
