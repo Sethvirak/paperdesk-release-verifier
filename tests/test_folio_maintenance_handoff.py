@@ -272,6 +272,19 @@ class ReadbackTests(unittest.TestCase):
                 policy["allowedPrincipals"]["identities"] = values
                 with self.assertRaisesRegex(gate.Refusal, "FOLIO_MAINTENANCE_AUTH_POLICY_MISMATCH"):
                     gate.require_restricted_auth(SITE, env)
+            recovery = "33333333-3333-4333-8333-333333333333"
+            policy["allowedPrincipals"]["identities"] = [*principals, recovery]
+            gate.require_restricted_auth(SITE, dict(env, FOLIO_RECOVERY_PROBE_PRINCIPAL=recovery))
+            with self.assertRaisesRegex(gate.Refusal, "FOLIO_MAINTENANCE_AUTH_POLICY_MISMATCH"):
+                gate.require_restricted_auth(SITE, env)
+
+
+    def test_recovery_principal_is_exact_and_independently_enrolled(self):
+        env = {gate.PROBE_PRINCIPALS_ENV: "11111111-1111-4111-8111-111111111111,22222222-2222-4222-8222-222222222222",
+               "FOLIO_RECOVERY_PROBE_PRINCIPAL":"11111111-1111-4111-8111-111111111111"}
+        with patch.object(gate, "probe_audience", return_value="fixture"):
+            with self.assertRaisesRegex(gate.Refusal,"INVALID_FOLIO_RECOVERY_PROBE_PRINCIPAL"):
+                gate.require_restricted_auth(SITE,env)
 
     def test_restricted_probes_keep_the_bearer_off_anonymous_requests(self):
         with patch.object(gate, "open_probe") as open_probe, patch.object(gate, "maintenance_probe") as marker:
