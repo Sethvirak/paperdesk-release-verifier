@@ -224,6 +224,11 @@ def require_restricted_auth(site, env):
     require(len(set(principals)) == 2 and len(principals) == 2
             and all(GUID.fullmatch(principal) for principal in principals),
             "INVALID_FOLIO_MAINTENANCE_PROBE_PRINCIPALS")
+    recovery = env.get("FOLIO_RECOVERY_PROBE_PRINCIPAL", "")
+    if recovery:
+        require(GUID.fullmatch(recovery) and recovery not in principals,
+                "INVALID_FOLIO_RECOVERY_PROBE_PRINCIPAL")
+        principals.append(recovery)
     _, tenant, _ = azure_coordinates(env)
     config = az_json(
         "rest", "--method", "get", "--url",
