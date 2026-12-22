@@ -1,4 +1,8 @@
 {
   "schemaVersion": 1,
-  "approval": null
+  "approval": {
+    "planSha256": "8a73e637cf5319f6e70a97a314fa0bb1282720cdc41ae26bc57d5ec70fd69078",
+    "notBefore": "2026-12-22T09:29:01Z",
+    "expiresAt": "2026-12-22T13:29:01Z"
+  }
 }
