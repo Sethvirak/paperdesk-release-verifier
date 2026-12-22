@@ -306,6 +306,7 @@ jobs:
           CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
           FOLIO_RESERVATION_PROVIDER_SCOPE: ${{ vars.FOLIO_MAINTENANCE_RESERVATION_PROVIDER_SCOPE }}
           FOLIO_MAINTENANCE_PUBLISHER_CLIENT_ID: ${{ vars.FOLIO_MAINTENANCE_PUBLISHER_CLIENT_ID }}
+          FOLIO_RECOVERY_CONTROL_URL: ${{ vars.FOLIO_RECOVERY_CONTROL_URL }}
         run: |
           set -euo pipefail
           base="$RUNNER_TEMP/folio-transfer"

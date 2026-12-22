@@ -18,6 +18,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 import folio_maintenance_handoff as handoff
 import folio_maintenance_inventory as inventory
 import folio_maintenance_monitor as monitor
+from folio_recovery_control import RecoveryLease, claim_transfer, complete_transfer
 from folio_maintenance_publish import phase_digest, require_window, require_writer_hold, verify_reservation
 from folio_maintenance_writer_refresh import verify_for_transfer
 from folio_maintenance_publisher import ARCHIVED_OWNER_MODE, CALLER_WORKFLOW, WORKFLOW, review_source
@@ -55,7 +56,8 @@ def publisher_context(env):
     return publisher, tenant, subscription, expected, review_env
 
 
-def publisher_bearer(env, context):
+def publisher_bearer(env, context, scope="https://management.azure.com/.default"):
+    require(scope in ("https://management.azure.com/.default", "https://storage.azure.com/.default"), "INVALID_PUBLISHER_TOKEN_SCOPE")
     publisher, tenant, _, expected, _ = context
     authorization = env.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
     require(authorization and "\r" not in authorization and "\n" not in authorization, "MISSING_OIDC_AUTHORIZATION")
@@ -63,7 +65,7 @@ def publisher_bearer(env, context):
                           {"Authorization": f"Bearer {authorization}"}))
     verify_claims(oidc, expected, int(time.time()))
     form = urlencode({
-        "client_id": publisher, "scope": "https://management.azure.com/.default",
+        "client_id": publisher, "scope": scope,
         "grant_type": "client_credentials",
         "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
         "client_assertion": oidc["value"],
@@ -79,6 +81,13 @@ def publisher_bearer(env, context):
     require(payload.get("token_type") == "Bearer" and re.fullmatch(r"[A-Za-z0-9_.-]{1,32768}", bearer),
             "INVALID_FOLIO_PUBLISHER_ACCESS_TOKEN")
     return bearer
+
+
+def recovery_control(env, context):
+    url=env.get("FOLIO_RECOVERY_CONTROL_URL", "")
+    require(bool(url), "FOLIO_RECOVERY_CONTROL_REQUIRED")
+    token=publisher_bearer(env, context, "https://storage.azure.com/.default")
+    return RecoveryLease(url, url, lambda:token)
 
 
 def deployment_list(token, subscription):
@@ -196,35 +205,41 @@ def publish(paths, env, *, check_only=False):
 
     require_fresh()
     handoff.require_bound_package(paths.candidate_zip, record["candidateZipSha256"])
-    with paths.candidate_zip.open("rb") as archive:
-        require(hashlib.file_digest(archive, "sha256").hexdigest() == record["candidateZipSha256"],
-                "FOLIO_TRANSFER_OPEN_PACKAGE_MISMATCH")
-        length = archive.seek(0, os.SEEK_END)
-        archive.seek(0)
-        require_fresh()
-        token = publisher_bearer(env, context)
-        handoff.require_readback(env, record["deploymentId"])
-        before = require_writer_site(token, context[2], record["deploymentId"])
-        submitted = handoff.utc_now()
-        save(status="FOLIO_SUBMISSION_INTENT", startedAt=submitted.isoformat())
-        require_fresh()
+    with recovery_control(env, context).fence() as control:
+        with paths.candidate_zip.open("rb") as archive:
+            require(hashlib.file_digest(archive, "sha256").hexdigest() == record["candidateZipSha256"],
+                    "FOLIO_TRANSFER_OPEN_PACKAGE_MISMATCH")
+            length = archive.seek(0, os.SEEK_END)
+            archive.seek(0)
+            require_fresh()
+            token = publisher_bearer(env, context)
+            handoff.require_readback(env, record["deploymentId"])
+            before = require_writer_site(token, context[2], record["deploymentId"])
+            submitted = handoff.utc_now()
+            save(status="FOLIO_SUBMISSION_INTENT", startedAt=submitted.isoformat())
+            require_fresh()
+            from folio_maintenance_owner_approval import verify_signature
+            claim_transfer(control, env, record, phase, release, handoff.utc_now(), verify_signature)
+            require_fresh()
+            control.assert_held()
+            try:
+                status, tracking = send_once(token, archive, length)
+            except (OSError, HTTPException):
+                status, tracking = None, None
+        accepted = status in (200, 202)
+        save(status="FOLIO_TRANSFER_ACCEPTED" if accepted else "FOLIO_TRANSFER_RESPONSE_UNCONFIRMED",
+             httpStatus=status, trackingId=tracking)
         try:
-            status, tracking = send_once(token, archive, length)
-        except (OSError, HTTPException):
-            status, tracking = None, None
-    accepted = status in (200, 202)
-    save(status="FOLIO_TRANSFER_ACCEPTED" if accepted else "FOLIO_TRANSFER_RESPONSE_UNCONFIRMED",
-         httpStatus=status, trackingId=tracking)
-    try:
-        require(accepted or status in (None, 408, 500, 502, 503, 504), "FOLIO_TRANSFER_RESPONSE_UNCONFIRMED")
-        ident = reconcile(token, context[2], before, env, submitted, save, package, delta, output)
-        require(accepted, "FOLIO_TRANSFER_RESPONSE_UNCONFIRMED")
-    except Exception as error:
-        code = str(error) if isinstance(error, Refusal) and re.fullmatch(r"[A-Z0-9_]+", str(error)) else type(error).__name__
-        save(status="FOLIO_TRANSFER_RECONCILIATION_REQUIRED", reason=code)
-        print("::error::Keep maintenance active. Review transfer.json. Do not resend the ZIP.", flush=True)
-        raise
-    save(status="FOLIO_PROVIDER_COMPLETE_AWAITING_INDEPENDENT_INVENTORY", deploymentId=ident)
+            require(accepted or status in (None, 408, 500, 502, 503, 504), "FOLIO_TRANSFER_RESPONSE_UNCONFIRMED")
+            ident = reconcile(token, context[2], before, env, submitted, save, package, delta, output)
+            require(accepted, "FOLIO_TRANSFER_RESPONSE_UNCONFIRMED")
+        except Exception as error:
+            code = str(error) if isinstance(error, Refusal) and re.fullmatch(r"[A-Z0-9_]+", str(error)) else type(error).__name__
+            save(status="FOLIO_TRANSFER_RECONCILIATION_REQUIRED", reason=code)
+            print("::error::Keep maintenance active. Review transfer.json. Do not resend the ZIP.", flush=True)
+            raise
+        complete_transfer(control, record, ident)
+        save(status="FOLIO_PROVIDER_COMPLETE_AWAITING_INDEPENDENT_INVENTORY", deploymentId=ident)
     return progress
 
 

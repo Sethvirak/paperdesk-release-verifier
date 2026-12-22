@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock, Mock
 
 from test_folio_maintenance_publisher import CONTEXT
 from test_folio_maintenance_handoff import DEPLOYMENT, OTHER_DEPLOYMENT, NOW, TARGET, digest, evidence, serialized
@@ -162,8 +162,12 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
                  patch.object(transfer, "require_writer_site", return_value={DEPLOYMENT}) as site, \
                  patch.object(transfer.inventory, "compare", return_value=(None, {})), \
                  patch.object(transfer, "reconcile", return_value=OTHER_DEPLOYMENT) as observe, \
+                 patch.object(transfer, "recovery_control", return_value=MagicMock()) as control_factory, \
+                 patch.object(transfer, "claim_transfer"), \
+                 patch.object(transfer, "complete_transfer"), \
                  patch.object(transfer, "publisher_bearer", return_value="fixture-token") as bearer, \
                  patch.object(transfer, "send_once", side_effect=submitted) as send:
+                control_factory.return_value.fence.return_value.__enter__.return_value = Mock(spec=["assert_held"])
                 self.assertEqual(transfer.publish(paths, self.env, check_only=True), receipt)
                 refresh.assert_not_called()
                 bearer.assert_not_called()
