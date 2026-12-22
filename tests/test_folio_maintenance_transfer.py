@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch, MagicMock, Mock
 
-from test_folio_maintenance_publisher import CONTEXT
+from test_folio_maintenance_publisher import CONTEXT, closed_maintenance_approval_fixtures
 from test_folio_maintenance_handoff import DEPLOYMENT, OTHER_DEPLOYMENT, NOW, TARGET, digest, evidence, serialized
 import folio_maintenance_transfer as transfer
 from verify_folio_pilot_azure import Refusal
@@ -15,6 +15,7 @@ from verify_folio_pilot_azure import Refusal
 
 class FolioMaintenanceTransferTests(unittest.TestCase):
     def setUp(self):
+        closed_maintenance_approval_fixtures(self)
         self.env = {
             **CONTEXT,
             "CONTROL_WORKFLOW_REF": f"{transfer.TRANSFER_WORKFLOW}@{CONTEXT['CONTROL_WORKFLOW_SHA']}",
