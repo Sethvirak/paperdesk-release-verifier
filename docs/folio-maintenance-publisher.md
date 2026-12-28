@@ -93,3 +93,26 @@ An explicit `schemaMode` of `unchanged` selects a separate, signed maintenance h
 The existing migration evidence slot carries a read-only witness for this mode. Bind the existing applied ledger plan digest, both release identities, the active deployment and the rollback package. Use state `verified-unchanged` and `verifiedAt` in place of a commit timestamp. Require `readOnly` and `probeConnectionClosed` to be true. Two ordered observations during the writer hold must each show zero other client and runtime sessions. Use UTC seconds. No database write or migration is implied. The original freshness, signature, reservation, startup and independent inventory requirements still apply.
 
 The signed preflight compares actual server, SQL and migration file contents from both digest-bound packages. Only the release marker and generated manifest metadata are excluded from the server comparison. Changed, added or removed backend files require separate review. Never reuse an earlier observation or claim a migration was committed for an unchanged schema.
+
+### Independent review of server changes with an unchanged schema
+
+Leave FOLIO_REVIEWED_BACKEND_SHA256 unset for the ordinary identical-backend check.
+A release with changed server JavaScript requires a separate private review before maintenance.
+Run backend_review over the independently verified forward and rollback ZIPs. Review each
+before and after hash against the actual source, including database calls, storage paths,
+permissions and rollback compatibility. The report is private and grants no permission.
+
+Only additions and edits of direct server or route JavaScript modules are eligible. Removals,
+database modules, SQL, migration files and other server assets fail closed. Both application
+versions must pass the same schema contract. The review binds the exact ordered delta, two
+commits, both complete ZIPs, first-attempt source run and schema digest. Any changed bytes
+require a new review. Do not approve a report using the output of its own capture job.
+
+After independent approval, the protected preflight and publish environment administrators
+must each set FOLIO_REVIEWED_BACKEND_SHA256 to the approved review_digest. Never define
+this variable at repository or organization scope. Verify the two environment settings
+independently before scheduling. Both jobs recompute the digest after checking signed owner
+evidence and package bytes. The publish job also compares the preflight receipt. Missing,
+stale and conflicting approvals cannot authorize changed files. Clear both settings after
+the window. All existing ledger, observation, signature, reservation and installation checks
+remain required. Never put private evidence or release coordinates in this repository.

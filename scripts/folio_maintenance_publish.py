@@ -286,8 +286,9 @@ def verify_signed_upload(paths, env, *, preflight=None):
 
     require_live_evidence(handoff.utc_now())
     if handoff.unchanged(handoff_plan):
-        from folio_maintenance_inventory import require_same_backend
-        require_same_backend(paths.candidate_zip, paths.rollback_zip, handoff_plan)
+        from folio_maintenance_inventory import require_schema_backend
+        require_schema_backend(paths.candidate_zip, paths.rollback_zip, handoff_plan,
+                               env.get("FOLIO_REVIEWED_BACKEND_SHA256"))
     handoff.require_bound_package(paths.candidate_zip, handoff_plan["preparedZipSha256"])
     handoff.require_bound_package(paths.rollback_zip, handoff_plan["rollbackZipSha256"])
     audience = handoff.probe_audience(env.get(handoff.PROBE_AUDIENCE_ENV))
@@ -310,6 +311,8 @@ def verify_signed_upload(paths, env, *, preflight=None):
         "reservationHeaders": RESERVATION_HEADERS.copy(),
         "publishAuthorized": False,
     }
+    if handoff.unchanged(handoff_plan) and env.get("FOLIO_REVIEWED_BACKEND_SHA256"):
+        result["backendReviewSha256"] = env["FOLIO_REVIEWED_BACKEND_SHA256"]
     if preflight is not None:
         require(preflight == {**result, "checkedAt": preflight["checkedAt"]},
                 "FOLIO_RESERVATION_PREFLIGHT_MISMATCH")

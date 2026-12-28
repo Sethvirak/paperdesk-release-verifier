@@ -76,6 +76,9 @@ class UnchangedTests(unittest.TestCase):
             self.plan["rollbackZipSha256"] = write(old, BASE, {})
             self.plan["preparedZipSha256"] = write(new, TARGET, {})
             inventory.require_same_backend(new, old, self.plan)
+            inventory.require_schema_backend(new, old, self.plan, None)
+            with self.assertRaisesRegex(gate.Refusal, "EMPTY_BACKEND_REVIEW"):
+                inventory.backend_review(new, old, self.plan)
             for changes in ({"server/database/module.js": b"changed"}, {"schema.sql": b"change"},
                             {"scripts/migrations/new.js": b"new"}, {"server/routes/test.js": b"route"}):
                 self.plan["preparedZipSha256"] = write(new, TARGET, changes)
@@ -84,3 +87,38 @@ class UnchangedTests(unittest.TestCase):
             self.plan["preparedZipSha256"] = write(new, TARGET, {}, fake=True)
             with self.assertRaisesRegex(gate.Refusal, "MANIFEST_MISMATCH"):
                 inventory.require_same_backend(new, old, self.plan)
+
+            self.plan["preparedZipSha256"] = write(new, TARGET, {"server/routes/new.js": b"new",
+                                                                 "server/production-backend-server.js": b"updated"})
+            review = inventory.backend_review(new, old, self.plan)
+            self.assertEqual([row["path"] for row in review["changes"]],
+                             ["server/production-backend-server.js", "server/routes/new.js"])
+            self.assertIsNone(review["changes"][1]["before"])
+            approval = inventory.review_digest(review)
+            inventory.require_schema_backend(new, old, self.plan, approval)
+            for missing in (None, "", "invalid", "0"*64):
+                with self.subTest(approval=missing), self.assertRaises(gate.Refusal):
+                    inventory.require_schema_backend(new, old, self.plan, missing)
+            with self.assertRaisesRegex(gate.Refusal, "BACKEND_DIFFERS"):
+                inventory.require_same_backend(new, old, self.plan)
+            for changes in ({"schemaMode": "other"}, {"afterSchemaContractSha256": "c"*64},
+                            {"beforeSchemaContractSha256": "d"*64, "afterSchemaContractSha256": "d"*64},
+                            {"releasePlan": dict(self.plan["releasePlan"], sourceRunId="999999")},
+                            {"releasePlan": dict(self.plan["releasePlan"], sourceRunAttempt="2")}):
+                with self.subTest(scope=changes), self.assertRaises(gate.Refusal):
+                    inventory.require_schema_backend(new, old, dict(self.plan, **changes), approval)
+            self.plan["preparedZipSha256"] = write(new, TARGET, {"server/routes/new.js": b"drift"})
+            with self.assertRaisesRegex(gate.Refusal, "REVIEW_MISMATCH"):
+                inventory.require_schema_backend(new, old, self.plan, approval)
+            for name in ("server/database/module.js", "schema.sql", "scripts/migrations/update.js",
+                         "server/schema.js", "server/internal/data.js", "server/api.json"):
+                self.plan["preparedZipSha256"] = write(new, TARGET, {name: b"changed"})
+                with self.subTest(name=name), self.assertRaisesRegex(gate.Refusal, "OUTSIDE_REVIEW_SCOPE"):
+                    inventory.backend_review(new, old, self.plan)
+            self.plan["preparedZipSha256"] = write(new, TARGET, {}, fake=True)
+            with self.assertRaisesRegex(gate.Refusal, "MANIFEST_MISMATCH"):
+                inventory.require_schema_backend(new, old, self.plan, approval)
+            self.plan["preparedZipSha256"] = write(new, TARGET, {})
+            self.plan["rollbackZipSha256"] = write(old, BASE, {"server/routes/old.js": b"gone"})
+            with self.assertRaisesRegex(gate.Refusal, "OUTSIDE_REVIEW_SCOPE"):
+                inventory.backend_review(new, old, self.plan)
