@@ -11,9 +11,9 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-APP = "paperdesk-folio-pilot-sea-202611"
+APP = "paperdesk-folio-mw-20261228"
 GROUP = "rg-paperdesk-folio-pilot-sea-202611"
-DEFAULT_HOST = f"{APP}-d8d4g2bzf3deakef.southeastasia-01.azurewebsites.net"
+DEFAULT_HOST = f"{APP}-bzexeugth4gfedhx.malaysiawest-01.azurewebsites.net"
 PUBLIC_HOST = "app.master-data-structure.com"
 REPOSITORY = "Sethvirak/paperdesk-release-verifier"
 REPOSITORY_ID = "1333353701"
