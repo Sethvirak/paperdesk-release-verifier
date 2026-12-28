@@ -108,7 +108,7 @@ class FolioMaintenanceTransferTests(unittest.TestCase):
                 self.assertEqual(transfer.send_once("fixture-token", archive, 11), (status, OTHER_DEPLOYMENT))
                 connection.getresponse.return_value.getheader.assert_called_once_with("SCM-DEPLOYMENT-ID")
                 dial.assert_called_once_with(
-                    "paperdesk-folio-pilot-sea-202611-d8d4g2bzf3deakef.scm.southeastasia-01.azurewebsites.net",
+                    "paperdesk-folio-mw-20261228-bzexeugth4gfedhx.scm.malaysiawest-01.azurewebsites.net",
                     timeout=1200,
                 )
                 connection.request.assert_called_once_with(
