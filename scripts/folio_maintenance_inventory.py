@@ -76,7 +76,7 @@ def package(path, digest, release):
         return Package(entries, directories, release, digest)
 
 
-def require_same_backend(candidate_path, rollback_path, plan):
+def _backend_pair(candidate_path, rollback_path, plan):
     """Compare actual server and SQL bytes in both bound ZIPs before reservation."""
     release = plan["releasePlan"]
 
@@ -96,7 +96,50 @@ def require_same_backend(candidate_path, rollback_path, plan):
 
     current = backend(rollback_path, plan["rollbackZipSha256"], release["expectedLiveSha"])
     proposed = backend(candidate_path, plan["preparedZipSha256"], release["candidateSha"])
+    return current, proposed
+
+
+def require_same_backend(candidate_path, rollback_path, plan):
+    current, proposed = _backend_pair(candidate_path, rollback_path, plan)
     require(current == proposed, "UNCHANGED_SCHEMA_BACKEND_DIFFERS")
+
+
+def backend_review(candidate_path, rollback_path, plan):
+    """Construct private review data only. This function never grants upload permission."""
+    current, proposed = _backend_pair(candidate_path, rollback_path, plan)
+    require(handoff.unchanged(plan) and plan["releasePlan"]["sourceRunAttempt"] == "1"
+            and DIGEST.fullmatch(plan["beforeSchemaContractSha256"])
+            and plan["beforeSchemaContractSha256"] == plan["afterSchemaContractSha256"],
+            "INVALID_UNCHANGED_SCHEMA_SCOPE")
+    release = plan["releasePlan"]
+    changes = []
+    for path in sorted(current.keys() | proposed.keys()):
+        if current.get(path) == proposed.get(path):
+            continue
+        # Never exempt removals, database modules, migrations, SQL or non-JavaScript assets.
+        require(path in proposed and re.fullmatch(r"server/(?:routes/)?[a-z0-9_-]+[.]js", path)
+                and not re.search(r"database|postgres|migrat|schema|sqlite|ledger", path),
+                "BACKEND_CHANGE_OUTSIDE_REVIEW_SCOPE")
+        changes.append({"path": path, "before": current.get(path), "after": proposed[path]})
+    require(changes, "EMPTY_BACKEND_REVIEW")
+    return {"scope": "folio-reviewed-backend-v1", "sourceRunId": release["sourceRunId"],
+            "candidateSha": release["candidateSha"], "baselineSha": release["expectedLiveSha"],
+            "candidateZip": plan["preparedZipSha256"], "baselineZip": plan["rollbackZipSha256"],
+            "schema": plan["beforeSchemaContractSha256"], "changes": changes}
+
+
+def review_digest(review):
+    raw = json.dumps(review, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def require_schema_backend(candidate_path, rollback_path, plan, approval):
+    """Require byte identity by default, or an independently admitted exact review."""
+    if not approval:
+        return require_same_backend(candidate_path, rollback_path, plan)
+    require(isinstance(approval, str) and DIGEST.fullmatch(approval), "INVALID_BACKEND_REVIEW")
+    review = backend_review(candidate_path, rollback_path, plan)
+    require(review_digest(review) == approval, "BACKEND_REVIEW_MISMATCH")
 
 
 def compare(candidate_path, rollback_path, plan):
