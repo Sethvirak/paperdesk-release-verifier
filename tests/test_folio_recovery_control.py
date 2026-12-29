@@ -14,7 +14,8 @@ class RecoveryFenceTests(TestCase):
         self.now=datetime.now(timezone.utc)
         self.env=dict(GITHUB_RUN_ID='123',FOLIO_PILOT_AZURE_SUBSCRIPTION_ID='1'*8+'-'+'1'*4+'-'+'1'*4+'-'+'1'*4+'-'+'1'*12)
         self.site=f"/subscriptions/{self.env['FOLIO_PILOT_AZURE_SUBSCRIPTION_ID']}/resourceGroups/{GROUP}/providers/Microsoft.Web/sites/{APP}"
-        self.release=dict(expectedLiveSha='a'*40,beforeSchemaContractSha256='b'*64,afterSchemaContractSha256='b'*64)
+        self.release=dict(releasePlan=dict(expectedLiveSha='a'*40),
+                          beforeSchemaContractSha256='b'*64,afterSchemaContractSha256='b'*64)
         self.record=dict(deploymentId='fixture',candidateSha='c'*40,candidateZipSha256='d'*64,phasePlanSha256='e'*64)
         self.phase=dict(expiresAt=(self.now+timedelta(minutes=10)).isoformat())
         self.blob=Mock(spec=["read","compare_write","assert_held","url"])
@@ -41,6 +42,13 @@ class RecoveryFenceTests(TestCase):
             self.claim()
         complete_transfer(self.blob,self.record,'new')
         self.assertEqual(self.blob.compare_write.call_args.args[1]['phase'],'transfer-complete')
+
+    def test_claim_binds_nested_live_release_before_writing(self):
+        self.release['releasePlan']['expectedLiveSha']='f'*40
+        with self.assertRaises(Refusal):
+            self.claim()
+        self.verify.assert_not_called()
+        self.blob.compare_write.assert_not_called()
 
     def test_wrong_run_deadline_signature_or_recovery_phase_stops(self):
         for scope in (dict(self.scope,transferRunId='999'),dict(self.scope,deadline=self.now.isoformat()),

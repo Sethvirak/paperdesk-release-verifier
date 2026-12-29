@@ -153,7 +153,7 @@ def claim_transfer(control, env, record, phase, release, now, verify_signature):
     site=f"/subscriptions/{env['FOLIO_PILOT_AZURE_SUBSCRIPTION_ID']}/resourceGroups/{GROUP}/providers/Microsoft.Web/sites/{APP}"
     check(scope['controlBlob']==control.url and scope['window']==ledger.get('window')
           and scope['site']==ledger.get('site')==site and scope['deployment']==record['deploymentId']
-          and scope['release']==release['expectedLiveSha'] and scope['schema']==release['afterSchemaContractSha256']
+          and scope['release']==release['releasePlan']['expectedLiveSha'] and scope['schema']==release['afterSchemaContractSha256']
           and scope['transferRunId']==env['GITHUB_RUN_ID'] and scope['candidate']==record['candidateSha']
           and scope['candidateZipSha256']==record['candidateZipSha256']
           and scope['phasePlanSha256']==record['phasePlanSha256'],'FOLIO_RECOVERY_CONTROL_SCOPE_MISMATCH')
