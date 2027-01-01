@@ -173,6 +173,32 @@ class WorkflowContractTests(unittest.TestCase):
         for forbidden in ("id-token", "azure/login", "environment:", "az ", "Microsoft.Web"):
             self.assertNotIn(forbidden, source)
 
+    def test_candidate_profile_is_selected_before_hostile_download(self):
+        source = self.workflow(VERIFY)
+        declaration = direct_mapping(source, ("on", "workflow_call", "inputs", "storage_profile"))
+        self.assertEqual(declaration["type"], "string")
+        self.assertEqual(declaration["default"], "legacy")
+        step = workflow_step(source, "Reconstruct isolated expected runtime before hostile download")
+        self.assertIn("STORAGE_PROFILE: ${{ inputs.storage_profile }}", step)
+        self.assertLess(source.index(step), source.index("Download unverified producer artifact as hostile input"))
+        self.assertIn('--capture-input-manifest "${expected_input}" ' + chr(92) + '\n'
+                      '            --storage-profile "${STORAGE_PROFILE}"', step)
+        self.assertIn('--input-manifest "${expected_input}"', step)
+        self.assertIn("--no-execute-dependencies", step)
+        self.assertNotIn("paperdesk-hostile-candidate", step)
+        guard = re.search(r'(?ms)^          case "\$\{STORAGE_PROFILE\}" in.*?^          esac$', step)
+        self.assertIsNotNone(guard)
+        self.assertLess(step.index(guard.group(0)), step.index("--capture-input-manifest"))
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash)
+        for profile, success in (("legacy", True), ("postgres-drive-blob-free-v1", True),
+                                 ("", False), ("other", False), ("legacy\n", False), ("legacy; exit 0", False)):
+            with self.subTest(profile=profile):
+                result = subprocess.run([bash, "-c", guard.group(0)],
+                                        env={**os.environ, "STORAGE_PROFILE": profile},
+                                        capture_output=True, check=False)
+                self.assertEqual(result.returncode == 0, success)
+
     def test_candidate_receipt_verifier_ref_tracks_the_exact_control_workflow_sha(self):
         source = self.workflow(CONTROL)
         dynamic_ref = (

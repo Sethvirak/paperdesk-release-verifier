@@ -3,6 +3,11 @@ name: PaperDesk immutable candidate verifier
 on:
   workflow_call:
     inputs:
+      storage_profile:
+        description: Storage profile selected by the reviewed caller before packaging
+        required: false
+        type: string
+        default: legacy
       source_repository:
         required: true
         type: string
@@ -142,8 +147,13 @@ jobs:
         working-directory: paperdesk-source
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
+          STORAGE_PROFILE: ${{ inputs.storage_profile }}
         run: |
           set -euo pipefail
+          case "${STORAGE_PROFILE}" in
+            legacy|postgres-drive-blob-free-v1) ;;
+            *) echo "Unsupported candidate storage profile" >&2; exit 1 ;;
+          esac
           dependency_stage="${RUNNER_TEMP}/paperdesk-external-verifier-production-dependencies"
           expected_materials="${RUNNER_TEMP}/paperdesk-external-verifier-release-materials"
           expected_input="${RUNNER_TEMP}/paperdesk-external-verifier-package-input.json"
@@ -154,6 +164,7 @@ jobs:
           test -d "${dependency_stage}/node_modules"
           node scripts/create-azure-deploy-package.js \
             --capture-input-manifest "${expected_input}" \
+            --storage-profile "${STORAGE_PROFILE}" \
             --dependency-root "${dependency_stage}/node_modules" \
             --release-materials-dir "${expected_materials}"
           node scripts/create-azure-deploy-package.js \
