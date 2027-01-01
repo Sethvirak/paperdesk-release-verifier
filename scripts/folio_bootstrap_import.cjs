@@ -201,4 +201,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { approvalBytes, executeImport, verifyApprovals };
+module.exports = { approvalBytes, canonical, digest, exactObject, executeImport, invariant, verifyApprovals };
