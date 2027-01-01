@@ -1,0 +1,19 @@
+# Retrospective acceptance review for the first Folio registry import
+
+This procedure is proposed for an existing Folio baseline deployed before the protected acceptance workflow recorded its build and deployment evidence. Apply it to one named live baseline under a separately reviewed authorization. Keep production DNS-only and hold deployment throughout this review.
+
+## Review the historical record
+
+1. Verify the original runtime archive against its retained checksum, embedded release marker and recorded deployment event. An independent verifier must match those observations to the current live release, active OneDeploy record and successful isolated rollback rehearsal. An origin mismatch, superseded deployment, uncertain archive lineage or failed rollback stops review.
+2. Recompute the runtime file digests and verify the input and runtime manifests. Recover both package manifests, both lockfiles and the acceptance contract by matching the hashes in the original input manifest. Verify the root and widget SBOMs against those exact lockfiles. Record regenerated SBOMs with their actual generation date, inputs, toolchain and output hashes.
+3. Search the protected original evidence stores for the independent verification receipt and build provenance. If they are unavailable, record what was searched and which evidence remains missing. A protected independent verifier must issue a new, dated historical-custody statement that identifies the actual local build, its parent archive, the overlay, original archive bytes and deployment observations. The statement records what can be attested today. A historical build run, original CI provenance and a deploy-candidate acceptance receipt require their original evidence.
+4. Collect a distinct historical-baseline acceptance receipt with the reviewed policy revision, the original archive digest and source SHA, the independent verifier identity, each evidence digest, the recovery rehearsal, the live readback, and an explicit disposition for every provenance gap. Review the statement and receipt against the release custody contract. Any gap that prevents authenticating the exact current runtime stops intake.
+
+## Authorize the specific import
+
+- Review the protected provider host and its exact registry writer, independent reader and manifest signing key bindings. Pin the approved verifier source and Folio adapter digests, both destination containers and the exact paths. The [Folio adapter review](https://github.com/Sethvirak/paperdesk-release-verifier/pull/123) supplies the proposed source for this work.
+- Have a trust administrator register the designated recovery owner and security owner under independently controlled trust. Each uses a separate organization-managed Ed25519 key. Verify the role and public key through the approved enrollment channel. GitHub PR review records code review.
+- Refresh both exact V2 manifest reads through a private reader and confirm the same live Azure baseline, private storage posture and locked retention. Bind those observations, the newly verified historical receipt, the custody statement and all artifacts to the exact one-time create-only import authorization. Both production approvers sign that same payload after reviewing its exact digests and expiry.
+- Claim the import once. Commit the signed manifest last. A separate reader must recompute digests from the exact object versions and report the manifest and artifact coordinates before the record becomes an eligible rollback baseline. Conflicting manifests, a partial claim, a failed readback or an expired authorization require reconciliation through the reviewed recovery procedure.
+
+Reviewing this procedure grants no provider or deployment authority. Retain source review, signer trust, custody verification and operational approvals in their existing protected boundaries. Apply this procedure only after its policy and verifier integration are approved.
