@@ -46,6 +46,15 @@ The reusable verifier:
 Actions and reusable workflows must always use full immutable commit SHAs. Never
 call a production control from a branch or tag.
 
+The reviewed caller supplies the same storage profile it used for packaging.
+The optional input defaults to legacy for existing callers. The verifier
+accepts only legacy or postgres-drive-blob-free-v1 and selects the expected
+input manifest before downloading the candidate. Unknown values fail closed.
+The frozen input drives runtime reconstruction. The independent checks still
+require exact manifest bytes, contents, provenance and both SBOMs. An artifact
+cannot select the profile. This change authorizes no storage or deployment
+operation.
+
 ## Pull request evidence comparison
 
 The proposed [PR evidence comparison](docs/pr-evidence-comparison.md) checks
