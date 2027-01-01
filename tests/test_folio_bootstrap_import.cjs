@@ -110,3 +110,103 @@ test("blocks writes unless both exact V2 manifests are absent and checks a separ
   complete = true;
   assert.deepEqual((await run()).descriptor, descriptor);
 });
+
+const { signOfflineManifest } = require("../scripts/folio_offline_manifest.cjs");
+const { canonical } = require("../scripts/folio_bootstrap_import.cjs");
+
+function offlineFixture() {
+  const { plan, approvals, trustBytes, pins } = fixture();
+  const { sourceSha, authorizationId } = plan;
+  const authorizationSha256 = sha(canonical(plan));
+  const claim = canonical({ schema: plan.schema, sourceSha, authorizationId, authorizationSha256 }) + "\n";
+  const record = (blob, sha256, size) => ({ blob, sha256, size, etag: '"test"', versionId: "test-version" });
+  const evidence = {};
+  for (const [name, hash] of Object.entries(plan.evidence)) {
+    const blob = name === "rollbackZip"
+      ? "v1/accepted/" + sourceSha + "/folio-bootstrap/" + authorizationId + "/deployment.zip"
+      : "v2/accepted/" + sourceSha + "/folio-bootstrap/" + authorizationId + "/evidence/" + name;
+    evidence[name] = record(blob, hash, 10);
+  }
+  const manifest = { schema: "paperdesk-folio-v2-bootstrap-manifest/v1", sourceSha, authorizationId,
+    authorizationSha256, claim: record("v2/bootstrap/folio/" + sourceSha + "/claim.json", sha(claim), claim.length),
+    evidence };
+  const manifestBytes = Buffer.from(canonical(manifest) + "\n");
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 3072 });
+  const der = publicKey.export({ type: "spki", format: "der" });
+  pins.offline = { signerId: "custodian", writerId: "writer", readerId: "reader", keyId: "test-key",
+    keyVersion: "b".repeat(32), publicKeySpkiBase64: der.toString("base64"), publicKeySha256: sha(der),
+    reviewedAuthorizationSha256: authorizationSha256, manifestSha256: sha(manifestBytes) };
+  const used = new Set();
+  const host = {
+    clock: () => now,
+    reserveOnce: ({ sourceSha: source }) => {
+      if (used.has(source)) return false;
+      used.add(source);
+      return true;
+    },
+    sign: (data) => crypto.sign("sha256", data, {
+      key: privateKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: 32,
+    }),
+  };
+  return { request: { plan, approvals, trustBytes, manifestBytes }, pins, host, manifest, publicKey, used };
+}
+
+test("offline signing binds the exact reviewed bytes and consumes the source once", () => {
+  const { request, pins, host, publicKey } = offlineFixture();
+  const result = signOfflineManifest(request, pins, host);
+  assert.equal(result.keyVersion, pins.offline.keyVersion);
+  assert.equal(result.manifestSha256, sha(request.manifestBytes));
+  assert.ok(crypto.verify("sha256", request.manifestBytes, {
+    key: publicKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: 32,
+  }, Buffer.from(result.signature, "base64url")));
+  assert.throws(() => signOfflineManifest(request, pins, host), /reservation refused/);
+});
+
+test("offline signing rejects altered evidence, missing approval and identity overlap before reservation", () => {
+  const { request, pins, host, manifest, used } = offlineFixture();
+  const attempt = (input) => signOfflineManifest(input, pins, host);
+  assert.throws(() => attempt({ ...request, approvals: request.approvals.slice(0, 1) }), /two production/);
+  assert.throws(() => attempt({ ...request, manifestBytes: Buffer.concat([request.manifestBytes, Buffer.from(" ")]) }),
+    /noncanonical/);
+  manifest.evidence.rollbackZip.versionId = "changed";
+  request.manifestBytes = Buffer.from(canonical(manifest) + "\n");
+  assert.throws(() => attempt(request), /review pin mismatch/);
+  manifest.evidence.rollbackZip.sha256 = sha("other");
+  request.manifestBytes = Buffer.from(canonical(manifest) + "\n");
+  pins.offline.manifestSha256 = sha(request.manifestBytes);
+  assert.throws(() => attempt(request), /authorized evidence/);
+  assert.equal(used.size, 0);
+});
+
+test("offline signing rejects conflicting principals and untrusted key pins", () => {
+  const { request, pins, host, used } = offlineFixture();
+  const attempt = () => signOfflineManifest(request, pins, host);
+  pins.offline.signerId = pins.offline.writerId;
+  assert.throws(attempt, /independent identities/);
+  pins.offline.signerId = "custodian";
+  pins.offline.publicKeySha256 = sha("untrusted key");
+  assert.throws(attempt, /pinned signing key/);
+  assert.equal(used.size, 0);
+});
+
+test("interruptions and incorrect signatures leave the reservation consumed", () => {
+  const { request, pins, host } = offlineFixture();
+  const sign = host.sign;
+  host.sign = (bytes) => sign(Buffer.concat([bytes, Buffer.from("changed")]));
+  assert.throws(() => signOfflineManifest(request, pins, host), /signature does not match/);
+  host.sign = sign;
+  assert.throws(() => signOfflineManifest(request, pins, host), /reservation refused/);
+});
+
+test("expiry during signing prevents release of the signature", () => {
+  const { request, pins, host, used } = offlineFixture();
+  const sign = host.sign;
+  let time = now;
+  host.clock = () => time;
+  host.sign = (bytes) => {
+    time = Date.parse(request.plan.expiresAt);
+    return sign(bytes);
+  };
+  assert.throws(() => signOfflineManifest(request, pins, host), /execution window/);
+  assert.equal(used.size, 1);
+});
