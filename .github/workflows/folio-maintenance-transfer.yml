@@ -1,0 +1,369 @@
+name: Folio protected maintenance transfer
+
+on:
+  workflow_call:
+    inputs:
+      request_publish:
+        description: Request a transfer from the approved protected publisher
+        type: boolean
+        default: false
+      candidate_sha:
+        description: Independently verified Folio release SHA
+        type: string
+        required: true
+      candidate_source_run_id:
+        description: Verified Folio application build run
+        type: string
+        required: true
+      reviewed_archive_sha256:
+        description: Digest of the verified runtime archive
+        type: string
+        required: true
+      reviewed_zip_sha256:
+        description: Digest of the reviewed OneDeploy ZIP
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  review:
+    if: inputs.request_publish
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/folio-maintenance-publisher.yml
+    with:
+      mode: review-archived-owner-phase
+      phase: upload
+      use_submitted_evidence: true
+      candidate_sha: ${{ inputs.candidate_sha }}
+      candidate_source_run_id: ${{ inputs.candidate_source_run_id }}
+      reviewed_archive_sha256: ${{ inputs.reviewed_archive_sha256 }}
+      reviewed_zip_sha256: ${{ inputs.reviewed_zip_sha256 }}
+
+  preflight:
+    if: inputs.request_publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: paperdesk-folio-maintenance-preflight
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    outputs:
+      rollback_digest: ${{ steps.bound_rollback.outputs.digest }}
+      artifact_id: ${{ steps.preflight.outputs.artifact-id }}
+      owner_artifact_id: ${{ steps.owner_evidence.outputs.artifact_id }}
+      owner_producer_run_id: ${{ steps.owner_evidence.outputs.producer_run_id }}
+      runtime_artifact_id: ${{ steps.candidate_source.outputs.runtime_id }}
+      receipt_artifact_id: ${{ steps.candidate_source.outputs.receipt_id }}
+    env: &transfer_inputs
+      FOLIO_MAINTENANCE_MODE: review-archived-owner-phase
+      FOLIO_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      FOLIO_CANDIDATE_SOURCE_RUN_ID: ${{ inputs.candidate_source_run_id }}
+      FOLIO_REVIEWED_ARCHIVE_SHA256: ${{ inputs.reviewed_archive_sha256 }}
+      FOLIO_REVIEWED_ZIP_SHA256: ${{ inputs.reviewed_zip_sha256 }}
+      FOLIO_ACTIVE_PUBLISHER_SHA: ${{ vars.FOLIO_ACTIVE_PUBLISHER_SHA }}
+      FOLIO_REVIEWED_BACKEND_SHA256: ${{ vars.FOLIO_REVIEWED_BACKEND_SHA256 }}
+      FOLIO_MAINTENANCE_PROBE_AUDIENCE: ${{ vars.FOLIO_MAINTENANCE_PROBE_AUDIENCE }}
+      FOLIO_MAINTENANCE_PROBE_PRINCIPALS: ${{ vars.FOLIO_MAINTENANCE_PROBE_PRINCIPALS }}
+      FOLIO_RECOVERY_PROBE_PRINCIPAL: ${{ vars.FOLIO_RECOVERY_PROBE_PRINCIPAL }}
+      FOLIO_PILOT_READER_CLIENT_ID: ${{ vars.FOLIO_MAINTENANCE_OBSERVER_CLIENT_ID }}
+      FOLIO_PILOT_AZURE_TENANT_ID: ${{ vars.FOLIO_PILOT_AZURE_TENANT_ID }}
+      FOLIO_PILOT_AZURE_SUBSCRIPTION_ID: ${{ vars.FOLIO_PILOT_AZURE_SUBSCRIPTION_ID }}
+    steps:
+      - &activated_revision
+        name: Require the separately activated verifier revision
+        env:
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test -n "$FOLIO_ACTIVE_PUBLISHER_SHA"
+          test "$FOLIO_ACTIVE_PUBLISHER_SHA" = "$CONTROL_WORKFLOW_SHA"
+
+      - &source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          repository: Sethvirak/paperdesk-release-verifier
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+
+      - name: Resolve the independently verified source artifacts
+        id: candidate_source
+        env:
+          CONTROL_WORKFLOW_REF: ${{ format('Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-publisher.yml@{0}', job.workflow_sha) }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/folio_maintenance_candidate.py source
+
+      - name: Download the verified runtime before requesting the fresh writer receipt
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ steps.candidate_source.outputs.runtime_id }}
+          path: ${{ runner.temp }}/folio-transfer/candidate/runtime
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_source_run_id }}
+
+      - name: Download the independent verification receipt
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ steps.candidate_source.outputs.receipt_id }}
+          path: ${{ runner.temp }}/folio-transfer/candidate/receipt
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_source_run_id }}
+
+      - &prepare_packages
+        name: Prepare reviewed packages
+        env:
+          CONTROL_WORKFLOW_REF: ${{ format('Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-publisher.yml@{0}', job.workflow_sha) }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          FOLIO_ROLLBACK_ASSET_ID: ${{ vars.FOLIO_MAINTENANCE_ROLLBACK_ASSET_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/folio-transfer"
+          [[ "$FOLIO_ROLLBACK_ASSET_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          gh api -H 'Accept: application/octet-stream' \
+            "repos/$GITHUB_REPOSITORY/releases/assets/$FOLIO_ROLLBACK_ASSET_ID" > "$base/rollback.zip"
+          python3 -B scripts/folio_maintenance_candidate.py package "$base/candidate" "$base/folio-onedeploy.zip"
+
+      - &observer_login
+        name: Sign in as the separately scoped Azure observer
+        uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43 # v3
+        with:
+          client-id: ${{ vars.FOLIO_MAINTENANCE_OBSERVER_CLIENT_ID }}
+          tenant-id: ${{ vars.FOLIO_PILOT_AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.FOLIO_PILOT_AZURE_SUBSCRIPTION_ID }}
+
+      - name: Await signed owner evidence after package preparation
+        id: owner_evidence
+        env:
+          CONTROL_WORKFLOW_REF: ${{ format('Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-publisher.yml@{0}', job.workflow_sha) }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/folio_maintenance_evidence.py await
+
+      - name: Download the approved run-bound owner evidence artifact
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ steps.owner_evidence.outputs.artifact_id }}
+          path: ${{ runner.temp }}/folio-transfer/evidence
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.owner_evidence.outputs.producer_run_id }}
+
+      - name: Require the independent owner review before issuing a reservation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..18}; do
+            review="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/1/jobs" \
+              --jq '.jobs[] | select(.name == "transfer / review / review") | [.status, .conclusion] | @tsv')"
+            if [[ "$review" == $'completed\tsuccess' ]]; then
+              exit 0
+            fi
+            if [[ "$review" == completed$'\t'* ]]; then
+              echo 'The independent owner review did not succeed.' >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          echo 'The independent owner review did not finish in time.' >&2
+          exit 1
+
+      - name: Check live holds and prepare the signed reservation inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTROL_WORKFLOW_REF: ${{ format('Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-publisher.yml@{0}', job.workflow_sha) }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/folio-transfer"
+          evidence="$base/evidence"
+          python3 -B scripts/folio_maintenance_publish.py prepare-reservation \
+            "$evidence/phase.json" "$evidence/handoff.json" "$evidence/migration.json" "$evidence/writer.json" \
+            "$evidence/baseline.json" "$evidence/rollback.json" "$base/folio-onedeploy.zip" "$base/rollback.zip" \
+            "$base/preflight" --owner-evidence "$evidence" --verified-candidate "$base/candidate"
+
+      - name: Export the verified rollback digest
+        id: bound_rollback
+        run: |
+          set -euo pipefail
+          echo "digest=$(sha256sum "$RUNNER_TEMP/folio-transfer/rollback.zip" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Identify files unique to the previous release before reservation
+        run: python3 -B scripts/folio_maintenance_inventory.py "$RUNNER_TEMP/folio-transfer"
+
+      - name: Save the offline inventory forecast separately from signed evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v7
+        with:
+          name: folio-package-delta
+          path: ${{ runner.temp }}/folio-transfer/inventory/package-delta.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Save the read-only preflight and exact reservation record
+        id: preflight
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v7
+        with:
+          name: folio-reservation-preflight
+          path: ${{ runner.temp }}/folio-transfer/preflight/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: >-
+      ${{ inputs.request_publish && needs.review.outputs.owner_phase_verified == 'true' &&
+          needs.preflight.outputs.artifact_id != '' &&
+          needs.review.outputs.owner_artifact_id != '' && needs.review.outputs.owner_producer_run_id != '' &&
+          needs.review.outputs.owner_artifact_id == needs.preflight.outputs.owner_artifact_id &&
+          needs.review.outputs.owner_producer_run_id == needs.preflight.outputs.owner_producer_run_id &&
+          needs.review.outputs.runtime_artifact_id == needs.preflight.outputs.runtime_artifact_id &&
+          needs.review.outputs.receipt_artifact_id == needs.preflight.outputs.receipt_artifact_id }}
+    needs: [review, preflight]
+    runs-on: ubuntu-24.04
+    # Includes 35 minutes of read-only observation after the single authorized POST.
+    timeout-minutes: 70
+    environment: paperdesk-folio-maintenance-publish
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env: *transfer_inputs
+    steps:
+      - *activated_revision
+      - *source
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.review.outputs.runtime_artifact_id }}
+          path: ${{ runner.temp }}/folio-transfer/candidate/runtime
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_source_run_id }}
+
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.review.outputs.receipt_artifact_id }}
+          path: ${{ runner.temp }}/folio-transfer/candidate/receipt
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_source_run_id }}
+
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.review.outputs.owner_artifact_id }}
+          path: ${{ runner.temp }}/folio-transfer/evidence
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.review.outputs.owner_producer_run_id }}
+
+      - *prepare_packages
+
+      - name: Match publishing rollback bytes to signed preflight before reservation
+        env:
+          EXPECTED: ${{ needs.preflight.outputs.rollback_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED" "$RUNNER_TEMP/folio-transfer/rollback.zip" | sha256sum --check --status
+
+      - name: Download the preflight from this run by its exact artifact ID
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.preflight.outputs.artifact_id }}
+          path: ${{ runner.temp }}/folio-transfer/preflight
+
+      - name: Wait for the separate signed reservation evidence submission
+        id: reservation
+        env:
+          CONTROL_WORKFLOW_REF: ${{ format('Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-publisher.yml@{0}', job.workflow_sha) }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/folio_maintenance_evidence.py await-reservation
+
+      - name: Download reservation evidence from the verified producer
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ steps.reservation.outputs.artifact_id }}
+          path: ${{ runner.temp }}/folio-transfer/reservation
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.reservation.outputs.producer_run_id }}
+
+      - name: Bind the reservation to this run and the reviewed owner evidence
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/folio-transfer"
+          for name in handoff.json phase.json owner-approval.json owner-approval.json.sig \
+              baseline.json migration.json rollback.json writer.json; do
+            test -f "$base/reservation/$name"
+            test ! -L "$base/reservation/$name"
+            cmp -s "$base/evidence/$name" "$base/reservation/$name"
+          done
+          cmp -s "$base/preflight/reservation-record.json" "$base/reservation/reservation-record.json"
+
+      - *observer_login
+
+      - name: Verify Azure reservation before requesting a fresh writer receipt
+        env: &final_transfer_environment
+          GH_TOKEN: ${{ github.token }}
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          FOLIO_RESERVATION_PROVIDER_SCOPE: ${{ vars.FOLIO_MAINTENANCE_RESERVATION_PROVIDER_SCOPE }}
+          FOLIO_MAINTENANCE_PUBLISHER_CLIENT_ID: ${{ vars.FOLIO_MAINTENANCE_PUBLISHER_CLIENT_ID }}
+          FOLIO_RECOVERY_CONTROL_URL: ${{ vars.FOLIO_RECOVERY_CONTROL_URL }}
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/folio-transfer"
+          evidence="$base/evidence"
+          reserved="$base/reservation"
+          printf '%s' "$FOLIO_RESERVATION_PROVIDER_SCOPE" > "$base/provider-scope.json"
+          writer="$(jq -er '.writer' "$reserved/azure-executions.json")"
+          reader="$(jq -er '.reader' "$reserved/azure-executions.json")"
+          python3 -B scripts/folio_maintenance_transfer.py \
+            "$evidence/phase.json" "$evidence/handoff.json" "$evidence/migration.json" "$evidence/writer.json" \
+            "$evidence/baseline.json" "$evidence/rollback.json" "$base/folio-onedeploy.zip" "$base/rollback.zip" \
+            "$reserved/created.json" "$reserved/observed.json" "$reserved/reservation-record.json" \
+            "$evidence" "$base/candidate" "$base/provider-scope.json" "$writer" "$reader" \
+            --preflight "$base/preflight/preflight.json" --azure-executions "$reserved/azure-executions.json" \
+            --check-reservation-only
+
+      - name: Wait for fresh signed writer evidence after the verified reservation
+        id: writer_refresh
+        env:
+          CONTROL_WORKFLOW_REF: ${{ format('Sethvirak/paperdesk-release-verifier/.github/workflows/folio-maintenance-publisher.yml@{0}', job.workflow_sha) }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/folio_maintenance_evidence.py await-writer-refresh
+
+      - name: Download the verified fresh writer submission
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ steps.writer_refresh.outputs.artifact_id }}
+          path: ${{ runner.temp }}/folio-transfer/writer-refresh
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.writer_refresh.outputs.producer_run_id }}
+
+      - name: Verify fresh evidence and submit one maintenance transfer
+        id: transfer
+        env: *final_transfer_environment
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/folio-transfer"
+          evidence="$base/evidence"
+          reserved="$base/reservation"
+          writer="$(jq -er '.writer' "$reserved/azure-executions.json")"
+          reader="$(jq -er '.reader' "$reserved/azure-executions.json")"
+          python3 -B scripts/folio_maintenance_transfer.py \
+            "$evidence/phase.json" "$evidence/handoff.json" "$evidence/migration.json" "$evidence/writer.json" \
+            "$evidence/baseline.json" "$evidence/rollback.json" "$base/folio-onedeploy.zip" "$base/rollback.zip" \
+            "$reserved/created.json" "$reserved/observed.json" "$reserved/reservation-record.json" \
+            "$evidence" "$base/candidate" "$base/provider-scope.json" "$writer" "$reader" \
+            --preflight "$base/preflight/preflight.json" --azure-executions "$reserved/azure-executions.json" \
+            --writer-refresh "$base/writer-refresh" --report-dir "$base/observation"
+
+      - name: Preserve provider receipts even when reconciliation is required
+        if: ${{ always() && steps.transfer.outcome != 'skipped' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v7
+        with:
+          name: folio-transfer-observation
+          path: ${{ runner.temp }}/folio-transfer/observation/*.json
+          if-no-files-found: warn
+          retention-days: 1

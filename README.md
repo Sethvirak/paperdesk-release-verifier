@@ -760,3 +760,25 @@ Do not activate watchdog or private release control by filling a placeholder
 SHA, weakening a test, broadening a role, adding a public bridge ingress, or
 inserting a persistent secret. Activation requires its own exact evidence,
 canaries, caller pin, and explicit review.
+
+### Shared recovery control
+
+The next reviewed publisher requires a dedicated owner-signed recovery control
+record and a finite Azure Blob lease on the exact configured control blob. The
+publisher exchanges its existing verified first-party OIDC identity for a Storage
+token. Before its one permitted ZIP POST, it verifies the owner recovery
+authorization, binds the exact GitHub run, release, deployment, schema, candidate
+ZIP and signed phase digest, then durably records transfer-started. Recovery must
+refuse this state even if the HTTP acknowledgment or lease renewal is lost.
+Independent provider reconciliation transitions it to transfer-complete only
+after a verified provider result. A changed database schema uses the separately
+committed database-transition state, which is ineligible for automatic early
+recovery.
+
+The control URL is an explicitly reviewed environment variable. The blob must
+be provisioned separately and its writer role scoped to the exact blob. The
+configuration and external recovery executors must use the same lease and phase
+contract. This source change grants no Azure rights. Do not activate its workflow
+reference before the private caller, owner-signed control record, scheduled
+recovery job, and independent provider canaries are ready. No production
+coordinates, owner private key or release evidence are included.

@@ -1,7 +1,7 @@
 # Live Folio bootstrap source review
 
 The target is [live Folio](https://app.master-data-structure.com), Azure App
-Service `paperdesk-folio-pilot-sea-202611` in
+Service `paperdesk-folio-mw-20261228` in
 `rg-paperdesk-folio-pilot-sea-202611`. Keep a single B1 instance. The
 [Folio review plan](../contracts/folio_pilot_bootstrap_review_plan.json) is
 review input. Its pending bindings carry no operational authority. The

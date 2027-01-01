@@ -694,8 +694,8 @@ class WorkflowContractTests(unittest.TestCase):
     def test_production_control_targets_current_paperdesk_folio_app(self):
         source = self.workflow(CONTROL)
         for marker in (
-            'production_workflow_name="Build and deploy Node.js app to Azure Web App: paperdesk-folio-pilot-sea-202611"',
-            'test "${EXPECTED_APP_NAME}" = "paperdesk-folio-pilot-sea-202611"',
+            'production_workflow_name="Build and deploy Node.js app to Azure Web App: paperdesk-folio-mw-20261228"',
+            'test "${EXPECTED_APP_NAME}" = "paperdesk-folio-mw-20261228"',
             'test "${EXPECTED_RESOURCE_GROUP}" = "rg-paperdesk-folio-pilot-sea-202611"',
             'test "${EXPECTED_LIVE_URL}" = "https://app.master-data-structure.com"',
         ):
@@ -730,7 +730,7 @@ class WorkflowContractTests(unittest.TestCase):
         plan = json.loads(review_plan.read_text(encoding="utf-8"))
         self.assertEqual(plan["status"], "source-review-only")
         self.assertEqual(plan["target"], {
-            "appName": "paperdesk-folio-pilot-sea-202611",
+            "appName": "paperdesk-folio-mw-20261228",
             "resourceGroup": "rg-paperdesk-folio-pilot-sea-202611",
             "liveUrl": "https://app.master-data-structure.com",
             "appServiceSku": "B1",

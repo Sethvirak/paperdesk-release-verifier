@@ -1,0 +1,219 @@
+name: Folio maintenance publisher review
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: Review publisher source, a verified package, or a signed Folio owner phase
+        type: string
+        default: review
+      phase:
+        description: Folio owner phase to review
+        type: string
+        default: upload
+      candidate_sha:
+        description: Commit from the independently verified application build
+        type: string
+      candidate_source_run_id:
+        description: First attempt of the verified application build
+        type: string
+      reviewed_archive_sha256:
+        description: Reviewed runtime archive digest
+        type: string
+      reviewed_zip_sha256:
+        description: Reviewed OneDeploy ZIP digest
+        type: string
+      use_submitted_evidence:
+        description: Wait for a separate protected owner-evidence submission
+        type: boolean
+        default: false
+    outputs:
+      owner_phase_verified:
+        value: ${{ jobs.review.outputs.owner_phase_verified }}
+      owner_artifact_id:
+        value: ${{ jobs.review.outputs.owner_artifact_id }}
+      owner_producer_run_id:
+        value: ${{ jobs.review.outputs.owner_producer_run_id }}
+      runtime_artifact_id:
+        value: ${{ jobs.review.outputs.runtime_artifact_id }}
+      receipt_artifact_id:
+        value: ${{ jobs.review.outputs.receipt_artifact_id }}
+
+permissions: {}
+
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      owner_phase_verified: ${{ steps.owner_phase.outputs.verified }}
+      owner_artifact_id: ${{ steps.submitted_owner_evidence.outputs.artifact_id }}
+      owner_producer_run_id: ${{ steps.submitted_owner_evidence.outputs.producer_run_id }}
+      runtime_artifact_id: ${{ steps.candidate_source.outputs.runtime_id }}
+      receipt_artifact_id: ${{ steps.candidate_source.outputs.receipt_id }}
+    env:
+      FOLIO_MAINTENANCE_MODE: ${{ inputs.mode }}
+      FOLIO_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      FOLIO_CANDIDATE_SOURCE_RUN_ID: ${{ inputs.candidate_source_run_id }}
+      FOLIO_REVIEWED_ARCHIVE_SHA256: ${{ inputs.reviewed_archive_sha256 }}
+      FOLIO_REVIEWED_ZIP_SHA256: ${{ inputs.reviewed_zip_sha256 }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out the exact external workflow source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          repository: Sethvirak/paperdesk-release-verifier
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          clean: false
+          persist-credentials: false
+
+      - name: Verify the pinned caller and closed production approval records
+        env:
+          FOLIO_MAINTENANCE_MODE: ${{ inputs.mode }}
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: python3 -B scripts/folio_maintenance_publisher.py
+
+      - name: Resolve the independently verified source artifacts
+        if: contains(fromJSON('["review-candidate","review-archived-owner-phase","submit-owner-evidence"]'), inputs.mode)
+        id: candidate_source
+        env:
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/folio_maintenance_candidate.py source
+
+      - name: Download the verified runtime
+        if: contains(fromJSON('["review-candidate","review-archived-owner-phase","submit-owner-evidence"]'), inputs.mode)
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ steps.candidate_source.outputs.runtime_id }}
+          path: ${{ runner.temp }}/folio-candidate-review/runtime
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_source_run_id }}
+
+      - name: Download the independent verification receipt
+        if: contains(fromJSON('["review-candidate","review-archived-owner-phase","submit-owner-evidence"]'), inputs.mode)
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ steps.candidate_source.outputs.receipt_id }}
+          path: ${{ runner.temp }}/folio-candidate-review/receipt
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_source_run_id }}
+
+      - name: Verify the exact candidate and reviewed deploy ZIP
+        if: inputs.mode == 'review-candidate'
+        env:
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/folio_maintenance_candidate.py package \
+            "$RUNNER_TEMP/folio-candidate-review" "$RUNNER_TEMP/folio-candidate-review/folio-onedeploy.zip" \
+            | tee "$RUNNER_TEMP/folio-candidate-review/candidate-package-review.json"
+
+      - name: Save the candidate review receipt
+        if: inputs.mode == 'review-candidate'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: folio-candidate-package-review
+          path: ${{ runner.temp }}/folio-candidate-review/candidate-package-review.json
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Read owner phase evidence from this run
+        if: inputs.mode == 'review-owner-phase' || (inputs.mode == 'review-archived-owner-phase' && !inputs.use_submitted_evidence)
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: folio-maintenance-owner-approval
+          path: ${{ runner.temp }}/folio-maintenance-owner-approval
+
+      - name: Await evidence from the pinned first-party submission run
+        if: inputs.mode == 'review-archived-owner-phase' && inputs.use_submitted_evidence
+        id: submitted_owner_evidence
+        env:
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/folio_maintenance_evidence.py await
+
+      - name: Download the approved run-bound owner evidence artifact
+        if: inputs.mode == 'review-archived-owner-phase' && inputs.use_submitted_evidence
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ steps.submitted_owner_evidence.outputs.artifact_id }}
+          run-id: ${{ steps.submitted_owner_evidence.outputs.producer_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/folio-maintenance-owner-approval
+
+      - name: Verify the Folio owner signature and phase bindings
+        if: inputs.mode == 'review-owner-phase' || inputs.mode == 'review-archived-owner-phase'
+        id: owner_phase
+        env:
+          FOLIO_MAINTENANCE_MODE: ${{ inputs.mode }}
+          FOLIO_OWNER_PHASE: ${{ inputs.phase }}
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          evidence=("$RUNNER_TEMP/folio-maintenance-owner-approval")
+          if [[ "$FOLIO_MAINTENANCE_MODE" == review-archived-owner-phase ]]; then
+            evidence+=("$RUNNER_TEMP/folio-candidate-review")
+          fi
+          python3 -B scripts/folio_maintenance_owner_approval.py "${evidence[@]}"
+          printf '%s\n' 'verified=true' >> "$GITHUB_OUTPUT"
+
+      - name: Validate evidence for the waiting Folio release run
+        if: inputs.mode == 'submit-owner-evidence'
+        id: submit_evidence
+        env:
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/folio_maintenance_evidence.py \
+            "$RUNNER_TEMP/folio-submitted-owner-evidence" "$RUNNER_TEMP/folio-candidate-review"
+
+      - name: Save the exact signed owner evidence in the private application repository
+        if: inputs.mode == 'submit-owner-evidence'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ steps.submit_evidence.outputs.artifact_name }}
+          path: ${{ runner.temp }}/folio-submitted-owner-evidence
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Validate the fresh signed writer receipt for the waiting transfer
+        if: inputs.mode == 'submit-writer-refresh'
+        id: submit_refresh
+        env:
+          CONTROL_WORKFLOW_REF: ${{ job.workflow_ref }}
+          CONTROL_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/folio_maintenance_evidence.py stage-writer-refresh \
+            "$RUNNER_TEMP/folio-submitted-writer-refresh"
+
+      - name: Save the exact fresh signed writer evidence
+        if: inputs.mode == 'submit-writer-refresh'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ steps.submit_refresh.outputs.artifact_name }}
+          path: ${{ runner.temp }}/folio-submitted-writer-refresh
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: ${{ false }}
+    needs: review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Stop until the maintenance publisher is separately activated
+        run: exit 1
